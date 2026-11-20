@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
+import fs from 'fs';
+import path from 'path';
 
 export const runtime = 'nodejs';
 
@@ -54,7 +56,8 @@ export async function POST(req: Request) {
       );
     }
 
-    // 2. Fetch all active cafes in Bogor for live context
+    // 2. Fetch active cafes in Bogor (Supabase or offline dataset)
+    let fetchedPlaces: any[] = [];
     const { data: places, error: placesError } = await supabase
       .from('places')
       .select(
@@ -62,12 +65,30 @@ export async function POST(req: Request) {
       )
       .eq('status', 'active');
 
-    if (placesError || !places) {
-      console.error('Error fetching places for chatbot:', placesError);
+    if (!placesError && places && places.length > 0) {
+      fetchedPlaces = places;
+    } else {
+      console.warn(
+        'Supabase places query failed or returned empty, using offline cafes dataset:',
+        placesError?.message,
+      );
+      try {
+        const offlineFile = path.join(
+          process.cwd(),
+          'public/data/cafes-offline.json',
+        );
+        if (fs.existsSync(offlineFile)) {
+          const raw = fs.readFileSync(offlineFile, 'utf8');
+          const json = JSON.parse(raw);
+          fetchedPlaces = json.places || [];
+        }
+      } catch (fErr) {
+        console.error('Failed reading offline cafes for chatbot:', fErr);
+      }
     }
 
     // 3. If user location provided, attach distance to all places
-    let placesList = (places || []).map((p: any) => {
+    let placesList = fetchedPlaces.map((p: any) => {
       let distStr = '';
       if (
         location &&

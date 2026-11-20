@@ -398,6 +398,21 @@ export function placeToGeoJsonFeature(raw: RawRecord): PlaceGeoJsonFeature {
   };
 }
 
+async function fetchOfflinePlacesFallback(): Promise<RawRecord[]> {
+  try {
+    if (typeof window !== 'undefined') {
+      const res = await fetch('/data/cafes-offline.json');
+      if (res.ok) {
+        const json = await res.json();
+        return (json.places as RawRecord[]) || [];
+      }
+    }
+  } catch (err) {
+    console.warn('Failed to load offline cafes fallback:', err);
+  }
+  return [];
+}
+
 export const supabaseApi = {
   // Get all active places with category and joined amenities
   getPlaces: async (filters: PlaceFilters = {}): Promise<PlaceListItem[]> => {
@@ -426,8 +441,26 @@ export const supabaseApi = {
     }
 
     const { data, error } = await query;
-    if (error) {
-      console.error('Supabase getPlaces error:', error);
+    if (error || !data || data.length === 0) {
+      if (error) console.warn('Supabase getPlaces error, checking offline fallback:', error);
+      const fallback = await fetchOfflinePlacesFallback();
+      if (fallback.length > 0) {
+        let filtered = fallback;
+        if (filters.subdistrict) {
+          filtered = filtered.filter((p) => p.subdistrict === filters.subdistrict);
+        }
+        if (filters.is_24_hours) {
+          filtered = filtered.filter((p) => Boolean(p.is_24_hours));
+        }
+        if (filters.search) {
+          const s = filters.search.toLowerCase();
+          filtered = filtered.filter((p) => String(p.name || '').toLowerCase().includes(s));
+        }
+        if (filters.max_price) {
+          filtered = filtered.filter((p) => toNumber(p.price_min_drink, 0) <= (filters.max_price || Infinity));
+        }
+        return filtered.map(normalizePlaceListItem);
+      }
       return [];
     }
     return ((data as RawRecord[]) || []).map(normalizePlaceListItem);
@@ -440,8 +473,20 @@ export const supabaseApi = {
       .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*))')
       .eq('status', 'active');
 
-    if (error || !data) {
-      console.error('Supabase getBboxPlaces error:', error);
+    if (error || !data || data.length === 0) {
+      if (error) console.warn('Supabase getBboxPlaces error, checking offline fallback:', error);
+      const fallback = await fetchOfflinePlacesFallback();
+      if (fallback.length > 0) {
+        return {
+          type: 'FeatureCollection',
+          features: fallback.map(placeToGeoJsonFeature),
+          metadata: {
+            generated_at: new Date().toISOString(),
+            count: fallback.length,
+            city: 'Kota Bogor',
+          },
+        };
+      }
       return {
         type: 'FeatureCollection',
         features: [],
@@ -481,7 +526,14 @@ export const supabaseApi = {
       const { data, error } = await query.maybeSingle();
 
       if (error || !data) {
-        if (error) console.error('Supabase getPlaceDetail error:', error);
+        if (error) console.warn('Supabase getPlaceDetail error, checking offline fallback:', error);
+        const fallback = await fetchOfflinePlacesFallback();
+        const found = fallback.find(
+          (p) => String(p.slug) === slugOrId || String(p.id) === slugOrId,
+        );
+        if (found) {
+          return formatPlaceDetail(found);
+        }
         return null;
       }
       return formatPlaceDetail(data);
