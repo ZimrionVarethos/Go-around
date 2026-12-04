@@ -116,6 +116,38 @@ function buildVibeTags(row) {
   return tags.slice(0, 4);
 }
 
+function normalizeTimeForPg(raw, fallback) {
+  const s = String(raw || '').trim();
+  if (!s) return fallback;
+  if (s.startsWith('24:00')) return '23:59:00';
+  const match = s.match(/^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/);
+  if (!match) return fallback;
+  const hh = match[1].padStart(2, '0');
+  const mm = match[2];
+  const ss = match[3] || '00';
+  return `${hh}:${mm}:${ss}`;
+}
+
+function normalizeNameForMatch(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^\w\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function distanceKm(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
 function getPhotoUrl(row, index) {
   // Use curated authentic photos distributed by index
   return CURATED_PHOTOS[index % CURATED_PHOTOS.length];
@@ -188,20 +220,24 @@ async function main() {
     const priceTier = priceMin <= 15000 ? 1 : priceMin <= 28000 ? 2 : 3;
 
     const is24h = row.is_24_hours === 'True' || row.is_24_hours === 'true';
-    const openTime = row.open_time || (is24h ? '00:00:00' : '09:00:00');
-    const closeTime = row.close_time || (is24h ? '00:00:00' : '22:00:00');
+    const openTime = normalizeTimeForPg(row.open_time, is24h ? '00:00:00' : '09:00:00');
+    const closeTime = normalizeTimeForPg(row.close_time, is24h ? '00:00:00' : '22:00:00');
+    const categoryId = name.toLowerCase().includes('warkop') || priceTier === 1 ? 1 : 2;
+    const igHandle = row.instagram_handle
+      ? row.instagram_handle.replace(/^@/, '').trim().slice(0, 255) || null
+      : null;
 
     const placeRecord = {
       id: i,
-      category_id: 1, // Coffee Shop
-      name,
-      slug,
+      category_id: categoryId,
+      name: name.slice(0, 255),
+      slug: slug.slice(0, 255),
       address: (row.address || row.google_address || `${name}, ${subdistrict}, Kota Bogor`).trim(),
-      subdistrict,
+      subdistrict: subdistrict.slice(0, 255),
       latitude: lat,
       longitude: lng,
-      google_maps_url: `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`,
-      instagram_handle: row.instagram_handle ? row.instagram_handle.replace(/^@/, '') : null,
+      google_maps_url: `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`.slice(0, 255),
+      instagram_handle: igHandle,
       price_min_drink: priceMin,
       price_max_drink: priceMax,
       price_avg_food: Math.round((priceMin + priceMax) * 0.75),
@@ -220,7 +256,7 @@ async function main() {
       nugas_score: nugasScore,
       budget_score: Math.max(60, 100 - priceTier * 12),
       facility_score: Math.min(98, nugasScore + 3),
-      image_url: imageUrl,
+      image_url: imageUrl.slice(0, 255),
       description: `Spot nugas nyaman di kawasan ${subdistrict}, Kota Bogor. Menawarkan suasana kondusif untuk belajar, laptopan, dan diskusi bersama teman.`,
       vibe_tags: vibeTags,
       status: 'active',
@@ -266,27 +302,81 @@ async function main() {
     }
 
     const supabase = createClient(supabaseUrl, supabaseKey);
-    console.log(`[Supabase] Syncing ${places.length} places to ${supabaseUrl}...`);
+    console.log(`[Supabase] Fetching existing places from ${supabaseUrl} to preserve curated entries...`);
 
-    const BATCH_SIZE = 50;
+    const existingRows = [];
+    let pageFrom = 0;
+    while (true) {
+      const { data: exData, error: exErr } = await supabase
+        .from('places')
+        .select('id, slug, name, latitude, longitude')
+        .range(pageFrom, pageFrom + 999);
+      if (exErr) {
+        console.error('[Supabase] Error reading existing places:', exErr.message);
+        process.exit(1);
+      }
+      if (!exData || exData.length === 0) break;
+      existingRows.push(...exData);
+      if (exData.length < 1000) break;
+      pageFrom += 1000;
+    }
+
+    const existingSlugs = new Set(existingRows.map((r) => r.slug));
+    const existingNames = new Set(existingRows.map((r) => normalizeNameForMatch(r.name)));
+
+    const toInsert = places.filter((p) => {
+      if (existingSlugs.has(p.slug)) return false;
+      const norm = normalizeNameForMatch(p.name);
+      if (existingNames.has(norm)) return false;
+      const nearbyMatch = existingRows.some((ex) => {
+        if (!ex.latitude || !ex.longitude) return false;
+        const dist = distanceKm(p.latitude, p.longitude, Number(ex.latitude), Number(ex.longitude));
+        return dist < 0.03 && normalizeNameForMatch(ex.name).slice(0, 8) === norm.slice(0, 8);
+      });
+      return !nearbyMatch;
+    });
+
+    console.log(
+      `[Supabase] Existing rows: ${existingRows.length}. New unique rows to sync: ${toInsert.length}.`,
+    );
+
+    const BATCH_SIZE = 100;
     let synced = 0;
+    let failed = 0;
+    const nowIso = new Date().toISOString();
 
-    for (let i = 0; i < places.length; i += BATCH_SIZE) {
-      const batch = places.slice(i, i + BATCH_SIZE).map((p) => {
-        // Exclude local ID so Supabase uses its auto-increment / serial ID
-        const { id, ...rest } = p;
-        return rest;
+    for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+      const batch = toInsert.slice(i, i + BATCH_SIZE).map((p) => {
+        const { id, vibe_tags, ...rest } = p;
+        return {
+          ...rest,
+          vibe_tags: Array.isArray(vibe_tags) ? vibe_tags.join(',').slice(0, 255) : String(vibe_tags || '').slice(0, 255),
+          created_at: nowIso,
+          updated_at: nowIso,
+        };
       });
 
-      const { data, error } = await supabase.from('places').upsert(batch, { onConflict: 'slug' });
+      const { error } = await supabase
+        .from('places')
+        .upsert(batch, { onConflict: 'slug', ignoreDuplicates: true });
+
       if (error) {
-        console.error(`[Supabase] Batch ${i}..${i + batch.length} error:`, error.message);
+        failed += batch.length;
+        console.error(`\n[Supabase] Batch ${i}..${i + batch.length} error:`, error.message);
       } else {
         synced += batch.length;
-        process.stdout.write(`\r[Supabase] Upserted ${synced}/${places.length} places...`);
+        process.stdout.write(`\r[Supabase] Synced ${synced}/${toInsert.length} new places...`);
       }
     }
-    console.log(`\n[Supabase] Sync complete! Total upserted: ${synced}`);
+
+    const { count: finalCount } = await supabase
+      .from('places')
+      .select('*', { count: 'exact', head: true })
+      .eq('status', 'active');
+
+    console.log(
+      `\n[Supabase] Sync complete! Inserted: ${synced}, Failed: ${failed}. Active places now in DB: ${finalCount}`,
+    );
   }
 }
 

@@ -241,11 +241,11 @@ async function run() {
       noise_level: 'moderate',
       is_24_hours: false,
       status: 'active',
-      vibe_tags: ['WFC', 'Estetik'],
+      vibe_tags: 'WFC,Estetik',
       image_url: 'https://images.unsplash.com/photo-1501339847302-ac426a4a7cbb?w=800&auto=format&fit=crop&q=80',
     }));
 
-    const { error } = await supabase.from('places').upsert(payload, { onConflict: 'slug' });
+    const { error } = await supabase.from('places').upsert(payload, { onConflict: 'slug', ignoreDuplicates: true });
     if (error) {
       console.error('[Supabase] Gagal menyimpan kafe baru:', error.message);
     } else {

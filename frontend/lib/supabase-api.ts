@@ -435,6 +435,81 @@ async function fetchOfflinePlacesFallback(): Promise<RawRecord[]> {
   return offlinePlacesPromise;
 }
 
+const SUPABASE_PAGE_SIZE = 1000;
+
+async function fetchAllActivePlacesFromSupabase(): Promise<{
+  rows: RawRecord[] | null;
+  errorMessage: string | null;
+}> {
+  const first = await supabase
+    .from('places')
+    .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*))', {
+      count: 'exact',
+    })
+    .eq('status', 'active')
+    .order('id', { ascending: true })
+    .range(0, SUPABASE_PAGE_SIZE - 1);
+
+  if (first.error) {
+    return { rows: null, errorMessage: first.error.message };
+  }
+
+  const allRows = [...((first.data as RawRecord[]) || [])];
+  if (allRows.length < SUPABASE_PAGE_SIZE) {
+    return { rows: allRows, errorMessage: null };
+  }
+
+  const totalCount = first.count ?? 0;
+  if (totalCount > SUPABASE_PAGE_SIZE) {
+    const pageCount = Math.ceil(totalCount / SUPABASE_PAGE_SIZE);
+    const pageRequests = [];
+    for (let page = 1; page < pageCount; page++) {
+      const from = page * SUPABASE_PAGE_SIZE;
+      const to = from + SUPABASE_PAGE_SIZE - 1;
+      pageRequests.push(
+        supabase
+          .from('places')
+          .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*))')
+          .eq('status', 'active')
+          .order('id', { ascending: true })
+          .range(from, to),
+      );
+    }
+
+    const results = await Promise.all(pageRequests);
+    for (const res of results) {
+      if (res.error) {
+        return { rows: null, errorMessage: res.error.message };
+      }
+      if (res.data && res.data.length > 0) {
+        allRows.push(...(res.data as RawRecord[]));
+      }
+    }
+    return { rows: allRows, errorMessage: null };
+  }
+
+  // Fallback sequential pagination if count header wasn't returned
+  let offset = SUPABASE_PAGE_SIZE;
+  while (true) {
+    const next = await supabase
+      .from('places')
+      .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*))')
+      .eq('status', 'active')
+      .order('id', { ascending: true })
+      .range(offset, offset + SUPABASE_PAGE_SIZE - 1);
+
+    if (next.error) {
+      return { rows: null, errorMessage: next.error.message };
+    }
+    const batch = (next.data as RawRecord[]) || [];
+    allRows.push(...batch);
+    if (batch.length < SUPABASE_PAGE_SIZE) break;
+    offset += SUPABASE_PAGE_SIZE;
+  }
+
+  return { rows: allRows, errorMessage: null };
+}
+
 async function getActivePlacesRaw(): Promise<RawRecord[]> {
   const now = Date.now();
   if (activePlacesRawCache && now - activePlacesRawCache.fetchedAt < PLACES_CACHE_TTL_MS) {
@@ -447,20 +522,15 @@ async function getActivePlacesRaw(): Promise<RawRecord[]> {
   activePlacesRawPromise = (async () => {
     try {
       if (Date.now() >= supabaseOfflineUntil) {
-        const { data, error } = await supabase
-          .from('places')
-          .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*))')
-          .eq('status', 'active')
-          .limit(3500);
+        const { rows, errorMessage } = await fetchAllActivePlacesFromSupabase();
 
-        if (!error && data && data.length > 0) {
-          const rows = data as RawRecord[];
+        if (!errorMessage && rows && rows.length > 0) {
           activePlacesRawCache = { data: rows, fetchedAt: Date.now() };
           return rows;
         }
 
-        if (error) {
-          console.warn('Supabase active places query failed, using offline fallback:', error.message);
+        if (errorMessage) {
+          console.warn('Supabase active places query failed, using offline fallback:', errorMessage);
           supabaseOfflineUntil = Date.now() + SUPABASE_OFFLINE_BACKOFF_MS;
         }
       }

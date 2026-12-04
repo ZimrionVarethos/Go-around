@@ -6,6 +6,66 @@ import path from 'path';
 export const runtime = 'nodejs';
 
 let cachedOfflinePlaces: any[] | null = null;
+let cachedSupabasePlaces: { data: any[]; fetchedAt: number } | null = null;
+const CHAT_PLACES_CACHE_TTL_MS = 5 * 60 * 1000;
+const SUPABASE_CHAT_PAGE_SIZE = 1000;
+
+async function fetchAllPlacesForChat(): Promise<any[]> {
+  if (
+    cachedSupabasePlaces &&
+    Date.now() - cachedSupabasePlaces.fetchedAt < CHAT_PLACES_CACHE_TTL_MS
+  ) {
+    return cachedSupabasePlaces.data;
+  }
+
+  const selectCols =
+    'id, name, slug, address, subdistrict, latitude, longitude, wifi_speed_mbps, wifi_quality, plug_availability, noise_level, price_min_drink, price_max_drink, is_24_hours, open_time, close_time, google_rating, nugas_score';
+
+  const first = await supabase
+    .from('places')
+    .select(selectCols, { count: 'exact' })
+    .eq('status', 'active')
+    .order('id', { ascending: true })
+    .range(0, SUPABASE_CHAT_PAGE_SIZE - 1);
+
+  if (first.error || !first.data || first.data.length === 0) {
+    if (first.error) {
+      console.warn(
+        'Supabase places query failed, using cached offline cafes dataset:',
+        first.error.message,
+      );
+    }
+    return loadOfflinePlacesCached();
+  }
+
+  const allRows: any[] = [...first.data];
+  const totalCount = first.count ?? 0;
+
+  if (allRows.length === SUPABASE_CHAT_PAGE_SIZE && totalCount > SUPABASE_CHAT_PAGE_SIZE) {
+    const pageCount = Math.ceil(totalCount / SUPABASE_CHAT_PAGE_SIZE);
+    const reqs = [];
+    for (let page = 1; page < pageCount; page++) {
+      const from = page * SUPABASE_CHAT_PAGE_SIZE;
+      reqs.push(
+        supabase
+          .from('places')
+          .select(selectCols)
+          .eq('status', 'active')
+          .order('id', { ascending: true })
+          .range(from, from + SUPABASE_CHAT_PAGE_SIZE - 1),
+      );
+    }
+    const results = await Promise.all(reqs);
+    for (const r of results) {
+      if (!r.error && r.data) {
+        allRows.push(...r.data);
+      }
+    }
+  }
+
+  cachedSupabasePlaces = { data: allRows, fetchedAt: Date.now() };
+  return allRows;
+}
 
 function loadOfflinePlacesCached(): any[] {
   if (cachedOfflinePlaces) return cachedOfflinePlaces;
@@ -74,24 +134,8 @@ export async function POST(req: Request) {
       );
     }
 
-    // 2. Fetch active cafes in Bogor (Supabase or offline dataset)
-    let fetchedPlaces: any[] = [];
-    const { data: places, error: placesError } = await supabase
-      .from('places')
-      .select(
-        'id, name, slug, address, subdistrict, latitude, longitude, wifi_speed_mbps, wifi_quality, plug_availability, noise_level, price_min_drink, price_max_drink, is_24_hours, open_time, close_time, google_rating, nugas_score',
-      )
-      .eq('status', 'active');
-
-    if (!placesError && places && places.length > 0) {
-      fetchedPlaces = places;
-    } else {
-      console.warn(
-        'Supabase places query failed or returned empty, using cached offline cafes dataset:',
-        placesError?.message,
-      );
-      fetchedPlaces = loadOfflinePlacesCached();
-    }
+    // 2. Fetch active cafes in Bogor (Supabase paginated or cached offline dataset)
+    const fetchedPlaces = await fetchAllPlacesForChat();
 
     // 3. Rank places intelligently (nearest GPS or query relevance + nugas_score) before taking top 75
     const hasGps =
