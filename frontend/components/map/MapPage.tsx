@@ -497,9 +497,9 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
       {/* Floating Bottom-Right Map Controls & Suitability Legend */}
       <div
         className={cn(
-          'absolute bottom-3.5 right-3 sm:right-6 z-[350] flex items-end gap-3 pointer-events-auto transition-all duration-300',
+          'absolute bottom-[136px] sm:bottom-[144px] right-3 sm:right-6 z-[350] flex items-end gap-3 pointer-events-auto transition-all duration-300',
           selectedSlug
-            ? 'md:right-[396px] lg:right-[456px]'
+            ? 'md:bottom-7 md:right-[396px] lg:right-[456px]'
             : 'md:right-6',
         )}
       >
