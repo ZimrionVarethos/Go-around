@@ -224,7 +224,7 @@ export function GoAroundChatbot() {
       {/* =========================================================================
           1. FLOATING BOTTOM RIGHT: BUY ME A COFFEE PILL + ICON-ONLY CHATBOT FAB
          ========================================================================= */}
-      <div className="fixed bottom-4 right-4 z-[480] flex flex-col items-end gap-2 pointer-events-auto select-none">
+      <div className="fixed bottom-7 right-3 sm:right-6 z-[380] flex flex-col items-end gap-2 pointer-events-auto select-none">
         {/* Support Research / Buy Me A Coffee Pill */}
         <Link
           href="/tentang-riset"
