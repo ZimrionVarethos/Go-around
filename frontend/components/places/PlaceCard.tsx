@@ -1,5 +1,6 @@
 'use client';
 
+import { memo } from 'react';
 import {
   ImageIcon,
   MapPinIcon,
@@ -108,7 +109,7 @@ function metricCopy(place: PlaceCardPlace) {
   };
 }
 
-export function PlaceCard({
+function PlaceCardComponent({
   place,
   rank = 1,
   isSelected = false,
@@ -200,6 +201,8 @@ export function PlaceCard({
             <img
               src={place.image_url}
               alt=""
+              loading="lazy"
+              decoding="async"
               className="h-full w-full object-cover"
               onError={(e) => {
                 e.currentTarget.src =
@@ -330,3 +333,5 @@ export function PlaceCard({
     </article>
   );
 }
+
+export const PlaceCard = memo(PlaceCardComponent);

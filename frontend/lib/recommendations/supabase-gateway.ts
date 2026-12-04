@@ -94,7 +94,13 @@ function inferNaturalLanguagePreferences(
   };
 }
 
+function getCurrentWibMinutes(): number {
+  const wibDate = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  return wibDate.getUTCHours() * 60 + wibDate.getUTCMinutes();
+}
+
 function isOpenNowWIB(
+  currentMins: number,
   openTime?: string | null,
   closeTime?: string | null,
   is24Hours?: boolean | null,
@@ -103,12 +109,6 @@ function isOpenNowWIB(
   if (!openTime || !closeTime) return true;
 
   try {
-    const now = new Date();
-    const wib = new Date(
-      now.toLocaleString('en-US', { timeZone: 'Asia/Jakarta' }),
-    );
-    const currentMins = wib.getHours() * 60 + wib.getMinutes();
-
     const [oh, om] = openTime.split(':').map(Number);
     const [ch, cm] = closeTime.split(':').map(Number);
     if (isNaN(oh) || isNaN(ch)) return true;
@@ -196,6 +196,8 @@ export const supabaseRecommendationGateway: RecommendationGateway = {
 
       const userLat = request.location.latitude;
       const userLng = request.location.longitude;
+      const currentWibMins = getCurrentWibMinutes();
+      const nowIso = new Date().toISOString();
 
       let scoredPlaces: RecommendationPlace[] = allPlaces.map((p) => {
         const distance = calculateDistance(userLat, userLng, p.latitude, p.longitude);
@@ -252,9 +254,7 @@ export const supabaseRecommendationGateway: RecommendationGateway = {
 
         const gMapsUrl =
           p.google_maps_url ||
-          `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-            `${p.name}, Kota Bogor`,
-          )}`;
+          `https://www.google.com/maps/dir/?api=1&destination=${p.latitude},${p.longitude}`;
 
         return {
           id: p.id,
@@ -283,11 +283,11 @@ export const supabaseRecommendationGateway: RecommendationGateway = {
             p.has_student_discount,
           ),
           image_url: p.image_url,
-          is_open_now: isOpenNowWIB(p.open_time, p.close_time, p.is_24_hours),
+          is_open_now: isOpenNowWIB(currentWibMins, p.open_time, p.close_time, p.is_24_hours),
           is_24_hours: p.is_24_hours,
           open_time: p.open_time || '08:00',
           close_time: p.close_time || '23:00',
-          last_verified_at: p.updated_at || new Date().toISOString(),
+          last_verified_at: p.updated_at || nowIso,
           score_breakdown: breakdown,
           reasons: reasons.slice(0, 3),
           warnings: [],

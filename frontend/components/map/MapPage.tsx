@@ -9,7 +9,7 @@ import { RecommendationPanel } from '@/components/places/RecommendationPanel';
 import { useBboxPlaces, useRecommendations } from '@/hooks/usePlacesQuery';
 import { useToast } from '@/hooks/useToast';
 import { ToastContainer } from '@/components/ui/ToastContainer';
-import type { PlaceFilters, BboxParams, PlaceGeoJsonFeature } from '@/lib/types';
+import type { PlaceFilters, PlaceGeoJsonFeature } from '@/lib/types';
 import {
   DEFAULT_RECOMMENDATION_REQUEST,
   type RecommendationRequest,
@@ -56,6 +56,7 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
   const appliedCriteriaId = useRef<number>(0);
   const hasAutoCentered = useRef(false);
   const skipNextFitBoundsRef = useRef(false);
+  const hasInteractedFilterRef = useRef(false);
   const { toasts, showToast, dismissToast } = useToast();
 
   // Let the opening animation finish before showing the browser's GPS prompt.
@@ -119,6 +120,7 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
       search_query: searchIntent.mode === 'keyword' ? searchIntent.query : null,
       natural_language_query: searchIntent.mode === 'need' ? searchIntent.query : null,
     }));
+    hasInteractedFilterRef.current = true;
     setSelectedSlug(
       searchIntent.mode === 'keyword' && searchIntent.place
         ? searchIntent.place.slug
@@ -173,14 +175,6 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
     order: 'desc',
   });
 
-  // Default Bogor viewport bounding box
-  const [bbox, setBbox] = useState<BboxParams>({
-    north: -6.58,
-    south: -6.63,
-    east: 106.83,
-    west: 106.78,
-  });
-
   const {
     data: recommendationResponse,
     isPending: isRecommendationPending,
@@ -195,16 +189,15 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
   );
   const totalSpots = recommendationResponse?.meta.total ?? places.length;
 
-  // Query geojson markers in current map viewport
-  const { data: bboxResponse } = useBboxPlaces({
-    ...bbox,
-    ...filters,
-  });
+  // Query all active geojson markers once (GPU WebGL clustering handles 2800+ points smoothly without refetching on pan)
+  const { data: bboxResponse } = useBboxPlaces(filters);
 
-  // Recommendation markers take precedence over matching viewport markers.
+  // Recommendation markers take precedence over matching dataset markers.
   const mapFeatures = useMemo<PlaceGeoJsonFeature[]>(() => {
     const apiMapFeatures = bboxResponse?.features ?? [];
-    const recommendationFeatures = places.map(recommendationToGeoJsonFeature);
+    // Only merge top 200 recommendation scores so we don't duplicate 2,900 GeoJSON objects on every sort change
+    const topRecs = places.slice(0, 200);
+    const recommendationFeatures = topRecs.map(recommendationToGeoJsonFeature);
     const recommendationSlugs = new Set(
       recommendationFeatures.map((feature) => feature.properties.slug),
     );
@@ -218,12 +211,16 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
   useEffect(() => {
     if (!mapInstance || places.length === 0) return;
 
+    // Don't zoom all the way out across 2,800+ points on initial default load
+    if (!hasInteractedFilterRef.current) return;
+
     if (skipNextFitBoundsRef.current) {
       skipNextFitBoundsRef.current = false;
       return;
     }
 
-    const validCoords = places.filter(
+    const topSample = places.slice(0, 20);
+    const validCoords = topSample.filter(
       (p) => Number.isFinite(p.longitude) && Number.isFinite(p.latitude),
     );
     if (validCoords.length === 0) return;
@@ -347,6 +344,7 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
   };
 
   const handleRecommendationSubmit = (request: RecommendationRequest) => {
+    hasInteractedFilterRef.current = true;
     trackPublicSpatialQuery(request.search_query || request.natural_language_query || undefined);
     setSubmittedRequest({
       ...request,
@@ -402,7 +400,6 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
             setIsCollapsed(true);
           }
         }}
-        onBoundsChange={(b) => setBbox(b)}
         tileLayer={tileLayer}
         is3D={is3D}
         userLocation={userLocation}
@@ -416,6 +413,7 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
           onFilterChange={setFilters}
           recommendationRequest={submittedRequest}
           onRecommendationRequestChange={(nextRequest) => {
+            hasInteractedFilterRef.current = true;
             trackPublicSpatialQuery();
             setSubmittedRequest(nextRequest);
             setIsCollapsed(false);

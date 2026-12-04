@@ -5,6 +5,24 @@ import path from 'path';
 
 export const runtime = 'nodejs';
 
+let cachedOfflinePlaces: any[] | null = null;
+
+function loadOfflinePlacesCached(): any[] {
+  if (cachedOfflinePlaces) return cachedOfflinePlaces;
+  try {
+    const offlineFile = path.join(process.cwd(), 'public/data/cafes-offline.json');
+    if (fs.existsSync(offlineFile)) {
+      const raw = fs.readFileSync(offlineFile, 'utf8');
+      const json = JSON.parse(raw);
+      cachedOfflinePlaces = json.places || [];
+      return cachedOfflinePlaces!;
+    }
+  } catch (fErr) {
+    console.error('Failed reading offline cafes for chatbot:', fErr);
+  }
+  return [];
+}
+
 function calculateDistanceKm(
   lat1: number,
   lon1: number,
@@ -69,50 +87,75 @@ export async function POST(req: Request) {
       fetchedPlaces = places;
     } else {
       console.warn(
-        'Supabase places query failed or returned empty, using offline cafes dataset:',
+        'Supabase places query failed or returned empty, using cached offline cafes dataset:',
         placesError?.message,
       );
-      try {
-        const offlineFile = path.join(
-          process.cwd(),
-          'public/data/cafes-offline.json',
-        );
-        if (fs.existsSync(offlineFile)) {
-          const raw = fs.readFileSync(offlineFile, 'utf8');
-          const json = JSON.parse(raw);
-          fetchedPlaces = json.places || [];
-        }
-      } catch (fErr) {
-        console.error('Failed reading offline cafes for chatbot:', fErr);
-      }
+      fetchedPlaces = loadOfflinePlacesCached();
     }
 
-    // 3. If user location provided, attach distance to all places
-    let placesList = fetchedPlaces.map((p: any) => {
-      let distStr = '';
-      if (
-        location &&
-        typeof location.latitude === 'number' &&
-        typeof location.longitude === 'number'
-      ) {
-        const d = calculateDistanceKm(
-          location.latitude,
-          location.longitude,
-          parseFloat(p.latitude),
-          parseFloat(p.longitude),
-        );
-        distStr = `Jarak dari user: ${d} km | `;
-      }
+    // 3. Rank places intelligently (nearest GPS or query relevance + nugas_score) before taking top 75
+    const hasGps =
+      location &&
+      typeof location.latitude === 'number' &&
+      typeof location.longitude === 'number';
+    const msgLower = message.toLowerCase();
+    const wants24h = msgLower.includes('24 jam') || msgLower.includes('begadang');
+    const wantsCheap =
+      msgLower.includes('hemat') ||
+      msgLower.includes('murah') ||
+      msgLower.includes('20rb') ||
+      msgLower.includes('budget');
 
+    const rankedPlaces = fetchedPlaces
+      .map((p: any) => {
+        const dist = hasGps
+          ? calculateDistanceKm(
+              location.latitude,
+              location.longitude,
+              parseFloat(p.latitude),
+              parseFloat(p.longitude),
+            )
+          : null;
+
+        let relevance = Number(p.nugas_score || 75);
+        const sub = String(p.subdistrict || '').toLowerCase();
+        const addr = String(p.address || '').toLowerCase();
+        const name = String(p.name || '').toLowerCase();
+
+        if (sub && msgLower.includes(sub)) relevance += 40;
+        if (name && msgLower.includes(name)) relevance += 80;
+        if (msgLower.includes('pajajaran') && addr.includes('pajajaran')) relevance += 35;
+        if (msgLower.includes('pandu') && (addr.includes('pandu') || addr.includes('adnawijaya'))) {
+          relevance += 35;
+        }
+        if (msgLower.includes('dramaga') && addr.includes('dramaga')) relevance += 35;
+        if (msgLower.includes('ipb') && (addr.includes('lodaya') || addr.includes('kumbang') || addr.includes('pajajaran'))) {
+          relevance += 30;
+        }
+        if (wants24h && p.is_24_hours) relevance += 50;
+        if (wantsCheap && Number(p.price_min_drink || 99999) <= 20000) relevance += 30;
+        if (dist !== null) {
+          relevance += Math.max(0, 60 - dist * 12);
+        }
+
+        return { p, dist, relevance };
+      })
+      .sort((a, b) => {
+        if (hasGps && msgLower.includes('dekat')) {
+          return (a.dist ?? 999) - (b.dist ?? 999);
+        }
+        return b.relevance - a.relevance;
+      })
+      .slice(0, 75);
+
+    const placesList = rankedPlaces.map(({ p, dist }) => {
+      const distStr = dist !== null ? `Jarak dari user: ${dist} km | ` : '';
       return `- **${p.name}** (${p.subdistrict}): ${distStr}WiFi: ${p.wifi_speed_mbps || 30} Mbps (${p.wifi_quality || 'standar'}), Colokan: ${p.plug_availability || 'cukup'}, Suasana: ${p.noise_level || 'sedang'}, Rating: ⭐${p.google_rating || 4.5}, Harga Minuman: Rp${(p.price_min_drink || 15000).toLocaleString('id-ID')}, Jam: ${p.is_24_hours ? '24 Jam' : `${p.open_time || '08:00'} - ${p.close_time || '22:00'}`}, Skor Nugas: ${p.nugas_score || 80}/100. Alamat: ${p.address || p.subdistrict}`;
     });
 
-    const userLocInfo =
-      location &&
-      typeof location.latitude === 'number' &&
-      typeof location.longitude === 'number'
-        ? `📍 Koordinat GPS Pengguna terdeteksi: Lintang ${location.latitude.toFixed(5)}, Bujur ${location.longitude.toFixed(5)}. Prioritaskan kafe dengan jarak km terdekat!`
-        : `📍 Koordinat GPS Pengguna: Tidak aktif/belum diizinkan (berikan rekomendasi berdasarkan kriteria atau kecamatan Kota Bogor).`;
+    const userLocInfo = hasGps
+      ? `📍 Koordinat GPS Pengguna terdeteksi: Lintang ${location.latitude.toFixed(5)}, Bujur ${location.longitude.toFixed(5)}. Prioritaskan kafe dengan jarak km terdekat!`
+      : `📍 Koordinat GPS Pengguna: Tidak aktif/belum diizinkan (berikan rekomendasi berdasarkan kriteria atau kecamatan Kota Bogor).`;
 
     // 4. Construct System Instruction with real Go-Around dataset
     const systemInstruction = `Kamu adalah "Kofi", Asisten AI SIG Cerdas dari Go-Around (WebGIS Direktori Kafe Nugas & Ramah Mahasiswa Kota Bogor).
@@ -120,8 +163,8 @@ Tugasmu adalah membantu mahasiswa dan pengunjung mencari tempat nugas, WFA, atau
 
 ${userLocInfo}
 
-Berikut ringkasan data 75 kafe terverifikasi di Kota Bogor:
-${placesList.slice(0, 75).join('\n')}
+Berikut ${placesList.length} kandidat kafe paling relevan dari total ${fetchedPlaces.length} kafe terverifikasi di Kota Bogor:
+${placesList.join('\n')}
 
 Panduan Berbicara:
 1. Bersahabat, ramah, solutif, gaya bahasa mahasiswa/anak muda santun namun informatif.

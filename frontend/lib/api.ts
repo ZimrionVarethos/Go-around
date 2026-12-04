@@ -93,7 +93,7 @@ export const placesApi = {
 
   bbox: async (params: BboxParams = {}): Promise<GeoJsonFeatureCollection> => {
     if (USE_SUPABASE) {
-      const geo = await supabaseApi.getBboxPlaces();
+      const geo = await supabaseApi.getBboxPlaces(params);
       if (geo.features.length > 0) {
         return geo;
       }

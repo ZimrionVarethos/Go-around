@@ -398,148 +398,205 @@ export function placeToGeoJsonFeature(raw: RawRecord): PlaceGeoJsonFeature {
   };
 }
 
+const PLACES_CACHE_TTL_MS = 5 * 60 * 1000;
+const SUPABASE_OFFLINE_BACKOFF_MS = 60 * 1000;
+
+let offlinePlacesCache: RawRecord[] | null = null;
+let offlinePlacesPromise: Promise<RawRecord[]> | null = null;
+
+let activePlacesRawCache: { data: RawRecord[]; fetchedAt: number } | null = null;
+let activePlacesRawPromise: Promise<RawRecord[]> | null = null;
+let cachedAllGeoJson: { sourceRef: RawRecord[]; geo: GeoJsonFeatureCollection } | null = null;
+let supabaseOfflineUntil = 0;
+
 async function fetchOfflinePlacesFallback(): Promise<RawRecord[]> {
-  try {
-    if (typeof window !== 'undefined') {
-      const res = await fetch('/data/cafes-offline.json');
-      if (res.ok) {
-        const json = await res.json();
-        return (json.places as RawRecord[]) || [];
+  if (offlinePlacesCache) return offlinePlacesCache;
+  if (offlinePlacesPromise) return offlinePlacesPromise;
+
+  offlinePlacesPromise = (async () => {
+    try {
+      if (typeof window !== 'undefined') {
+        const res = await fetch('/data/cafes-offline.json');
+        if (res.ok) {
+          const json = await res.json();
+          const list = (json.places as RawRecord[]) || [];
+          offlinePlacesCache = list;
+          return list;
+        }
+      }
+    } catch (err) {
+      console.warn('Failed to load offline cafes fallback:', err);
+    } finally {
+      offlinePlacesPromise = null;
+    }
+    return [];
+  })();
+
+  return offlinePlacesPromise;
+}
+
+async function getActivePlacesRaw(): Promise<RawRecord[]> {
+  const now = Date.now();
+  if (activePlacesRawCache && now - activePlacesRawCache.fetchedAt < PLACES_CACHE_TTL_MS) {
+    return activePlacesRawCache.data;
+  }
+  if (activePlacesRawPromise) {
+    return activePlacesRawPromise;
+  }
+
+  activePlacesRawPromise = (async () => {
+    try {
+      if (Date.now() >= supabaseOfflineUntil) {
+        const { data, error } = await supabase
+          .from('places')
+          .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*))')
+          .eq('status', 'active')
+          .limit(3500);
+
+        if (!error && data && data.length > 0) {
+          const rows = data as RawRecord[];
+          activePlacesRawCache = { data: rows, fetchedAt: Date.now() };
+          return rows;
+        }
+
+        if (error) {
+          console.warn('Supabase active places query failed, using offline fallback:', error.message);
+          supabaseOfflineUntil = Date.now() + SUPABASE_OFFLINE_BACKOFF_MS;
+        }
+      }
+
+      const fallback = await fetchOfflinePlacesFallback();
+      if (fallback.length > 0) {
+        activePlacesRawCache = { data: fallback, fetchedAt: Date.now() };
+      }
+      return fallback;
+    } catch (err) {
+      console.warn('Supabase active places fetch exception, using offline fallback:', err);
+      supabaseOfflineUntil = Date.now() + SUPABASE_OFFLINE_BACKOFF_MS;
+      const fallback = await fetchOfflinePlacesFallback();
+      if (fallback.length > 0) {
+        activePlacesRawCache = { data: fallback, fetchedAt: Date.now() };
+      }
+      return fallback;
+    } finally {
+      activePlacesRawPromise = null;
+    }
+  })();
+
+  return activePlacesRawPromise;
+}
+
+function filterRawPlaces(rows: RawRecord[], filters: PlaceFilters = {}): RawRecord[] {
+  const hasFilter =
+    Boolean(filters.search) ||
+    Boolean(filters.subdistrict) ||
+    Boolean(filters.is_24_hours) ||
+    Boolean(filters.has_student_discount) ||
+    Boolean(filters.min_wifi) ||
+    Boolean(filters.max_price) ||
+    Boolean(filters.plug_availability) ||
+    Boolean(filters.noise_level);
+
+  if (!hasFilter) return rows;
+
+  const searchLower = filters.search ? filters.search.toLowerCase().trim() : '';
+
+  return rows.filter((p) => {
+    if (searchLower) {
+      const name = String(p.name ?? '').toLowerCase();
+      const addr = String(p.address ?? '').toLowerCase();
+      const sub = String(p.subdistrict ?? '').toLowerCase();
+      if (!name.includes(searchLower) && !addr.includes(searchLower) && !sub.includes(searchLower)) {
+        return false;
       }
     }
-  } catch (err) {
-    console.warn('Failed to load offline cafes fallback:', err);
-  }
-  return [];
+    if (filters.subdistrict && p.subdistrict !== filters.subdistrict) return false;
+    if (filters.is_24_hours && !p.is_24_hours) return false;
+    if (filters.has_student_discount && !p.has_student_discount) return false;
+    if (filters.min_wifi && toNumber(p.wifi_speed_mbps, 0) < filters.min_wifi) return false;
+    if (filters.max_price && toNumber(p.price_min_drink, 0) > filters.max_price) return false;
+    if (filters.plug_availability && p.plug_availability !== filters.plug_availability) return false;
+    if (filters.noise_level && p.noise_level !== filters.noise_level) return false;
+    return true;
+  });
 }
 
 export const supabaseApi = {
-  // Get all active places with category and joined amenities
+  // Get all active places with category and joined amenities (in-memory cached)
   getPlaces: async (filters: PlaceFilters = {}): Promise<PlaceListItem[]> => {
-    let query = supabase
-      .from('places')
-      .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*))')
-      .eq('status', 'active');
-
-    if (filters.search) {
-      query = query.ilike('name', `%${filters.search}%`);
-    }
-    if (filters.subdistrict) {
-      query = query.eq('subdistrict', filters.subdistrict);
-    }
-    if (filters.is_24_hours) {
-      query = query.eq('is_24_hours', true);
-    }
-    if (filters.has_student_discount) {
-      query = query.eq('has_student_discount', true);
-    }
-    if (filters.min_wifi) {
-      query = query.gte('wifi_speed_mbps', filters.min_wifi);
-    }
-    if (filters.max_price) {
-      query = query.lte('price_min_drink', filters.max_price);
-    }
-
-    const { data, error } = await query;
-    if (error || !data || data.length === 0) {
-      if (error) console.warn('Supabase getPlaces error, checking offline fallback:', error);
-      const fallback = await fetchOfflinePlacesFallback();
-      if (fallback.length > 0) {
-        let filtered = fallback;
-        if (filters.subdistrict) {
-          filtered = filtered.filter((p) => p.subdistrict === filters.subdistrict);
-        }
-        if (filters.is_24_hours) {
-          filtered = filtered.filter((p) => Boolean(p.is_24_hours));
-        }
-        if (filters.search) {
-          const s = filters.search.toLowerCase();
-          filtered = filtered.filter((p) => String(p.name || '').toLowerCase().includes(s));
-        }
-        if (filters.max_price) {
-          filtered = filtered.filter((p) => toNumber(p.price_min_drink, 0) <= (filters.max_price || Infinity));
-        }
-        return filtered.map(normalizePlaceListItem);
-      }
-      return [];
-    }
-    return ((data as RawRecord[]) || []).map(normalizePlaceListItem);
+    const raw = await getActivePlacesRaw();
+    const filtered = filterRawPlaces(raw, filters);
+    return filtered.map(normalizePlaceListItem);
   },
 
-  // Get places formatted as GeoJSON
-  getBboxPlaces: async (): Promise<GeoJsonFeatureCollection> => {
-    const { data, error } = await supabase
-      .from('places')
-      .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*))')
-      .eq('status', 'active');
+  // Get places formatted as GeoJSON (cached & GPU-cluster ready)
+  getBboxPlaces: async (filters: PlaceFilters = {}): Promise<GeoJsonFeatureCollection> => {
+    const raw = await getActivePlacesRaw();
+    const filtered = filterRawPlaces(raw, filters);
 
-    if (error || !data || data.length === 0) {
-      if (error) console.warn('Supabase getBboxPlaces error, checking offline fallback:', error);
-      const fallback = await fetchOfflinePlacesFallback();
-      if (fallback.length > 0) {
-        return {
-          type: 'FeatureCollection',
-          features: fallback.map(placeToGeoJsonFeature),
-          metadata: {
-            generated_at: new Date().toISOString(),
-            count: fallback.length,
-            city: 'Kota Bogor',
-          },
-        };
-      }
-      return {
-        type: 'FeatureCollection',
-        features: [],
-        metadata: {
-          generated_at: new Date().toISOString(),
-          count: 0,
-          city: 'Kota Bogor',
-        },
-      };
+    if (filtered === raw && cachedAllGeoJson && cachedAllGeoJson.sourceRef === raw) {
+      return cachedAllGeoJson.geo;
     }
 
-    return {
+    const geo: GeoJsonFeatureCollection = {
       type: 'FeatureCollection',
-      features: (data as RawRecord[]).map(placeToGeoJsonFeature),
+      features: filtered.map(placeToGeoJsonFeature),
       metadata: {
         generated_at: new Date().toISOString(),
-        count: data.length,
+        count: filtered.length,
         city: 'Kota Bogor',
       },
     };
+
+    if (filtered === raw) {
+      cachedAllGeoJson = { sourceRef: raw, geo };
+    }
+
+    return geo;
   },
 
   // Get single place detail by slug or id
   getPlaceDetail: async (slugOrId: string): Promise<PlaceDetail | null> => {
     try {
-      let query = supabase
-        .from('places')
-        .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*)), reviews(reviewer_name, rating, comment)');
+      if (Date.now() >= supabaseOfflineUntil) {
+        let query = supabase
+          .from('places')
+          .select('*, category:categories(*), place_amenities(detail, amenity:amenities(*)), reviews(reviewer_name, rating, comment)');
 
-      const num = Number(slugOrId);
-      if (!isNaN(num) && num > 0 && /^\d+$/.test(slugOrId)) {
-        query = query.or(`slug.eq.${slugOrId},id.eq.${num}`);
-      } else {
-        query = query.eq('slug', slugOrId);
-      }
-
-      const { data, error } = await query.maybeSingle();
-
-      if (error || !data) {
-        if (error) console.warn('Supabase getPlaceDetail error, checking offline fallback:', error);
-        const fallback = await fetchOfflinePlacesFallback();
-        const found = fallback.find(
-          (p) => String(p.slug) === slugOrId || String(p.id) === slugOrId,
-        );
-        if (found) {
-          return formatPlaceDetail(found);
+        const num = Number(slugOrId);
+        if (!isNaN(num) && num > 0 && /^\d+$/.test(slugOrId)) {
+          query = query.or(`slug.eq.${slugOrId},id.eq.${num}`);
+        } else {
+          query = query.eq('slug', slugOrId);
         }
-        return null;
+
+        const { data, error } = await query.maybeSingle();
+
+        if (!error && data) {
+          return formatPlaceDetail(data);
+        }
+        if (error) {
+          console.warn('Supabase getPlaceDetail error, checking cached places:', error.message);
+          supabaseOfflineUntil = Date.now() + SUPABASE_OFFLINE_BACKOFF_MS;
+        }
       }
-      return formatPlaceDetail(data);
+
+      const raw = await getActivePlacesRaw();
+      const found = raw.find(
+        (p) => String(p.slug) === slugOrId || String(p.id) === slugOrId,
+      );
+      if (found) {
+        return formatPlaceDetail(found);
+      }
+      return null;
     } catch (err) {
       console.error('Failed to get place detail:', err);
-      return null;
+      supabaseOfflineUntil = Date.now() + SUPABASE_OFFLINE_BACKOFF_MS;
+      const fallback = await fetchOfflinePlacesFallback();
+      const found = fallback.find(
+        (p) => String(p.slug) === slugOrId || String(p.id) === slugOrId,
+      );
+      return found ? formatPlaceDetail(found) : null;
     }
   },
 
@@ -563,18 +620,13 @@ export const supabaseApi = {
     return data as Amenity[];
   },
 
-  // Get all unique subdistricts
+  // Get all unique subdistricts (from cached active places)
   getSubdistricts: async (): Promise<string[]> => {
-    const { data } = await supabase
-      .from('places')
-      .select('subdistrict')
-      .not('subdistrict', 'is', null);
-
-    if (!data) return [];
+    const rows = await getActivePlacesRaw();
     const subs = Array.from(
       new Set(
-        (data as Array<{ subdistrict?: string | null }>)
-          .map((p) => p.subdistrict)
+        rows
+          .map((p) => (p.subdistrict ? String(p.subdistrict) : null))
           .filter((v): v is string => Boolean(v)),
       ),
     );

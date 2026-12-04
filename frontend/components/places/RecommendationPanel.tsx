@@ -7,6 +7,7 @@ import {
   CaretDoubleLeftIcon,
   CaretDoubleRightIcon,
   CaretDoubleUpIcon,
+  CaretDownIcon,
   CheckIcon,
   DownloadSimpleIcon,
   MapTrifoldIcon,
@@ -80,6 +81,16 @@ export function RecommendationPanel({
   const [localRequest, setLocalRequest] = useState<RecommendationRequest>(
     DEFAULT_RECOMMENDATION_REQUEST,
   );
+  const PAGE_SIZE = 24;
+  const [paginationState, setPaginationState] = useState<{
+    source: PlaceCardPlace[];
+    count: number;
+  }>({ source: places, count: PAGE_SIZE });
+
+  const visibleCount = paginationState.source === places ? paginationState.count : PAGE_SIZE;
+  const visiblePlaces = places.slice(0, visibleCount);
+  const remainingCount = Math.max(0, places.length - visiblePlaces.length);
+
   const activeRequest = recommendationRequest ?? localRequest;
   const spotCount = totalCount ?? places.length;
 
@@ -237,7 +248,7 @@ export function RecommendationPanel({
               />
             ) : (
               <div className="space-y-3 pb-2">
-                {places.map((place, index) => (
+                {visiblePlaces.map((place, index) => (
                   <PlaceCard
                     key={place.id}
                     place={place}
@@ -247,6 +258,23 @@ export function RecommendationPanel({
                     onToast={onToast}
                   />
                 ))}
+                {remainingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPaginationState({
+                        source: places,
+                        count: visibleCount + PAGE_SIZE,
+                      })
+                    }
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-bold text-[#005B54] transition-colors hover:bg-[#E8F8F5] hover:border-[#005B54]/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#005B54]"
+                  >
+                    <CaretDownIcon size={14} weight="bold" aria-hidden="true" />
+                    <span>
+                      Muat {Math.min(PAGE_SIZE, remainingCount)} kafe lagi ({visiblePlaces.length.toLocaleString('id-ID')} dari {places.length.toLocaleString('id-ID')})
+                    </span>
+                  </button>
+                )}
               </div>
             )}
           </div>
