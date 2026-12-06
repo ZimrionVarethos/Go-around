@@ -26,6 +26,10 @@ class AdminTicketController extends Controller
             'status' => $report->status ?: 'open',
             'isUnread' => (bool) $report->is_unread,
             'internalNote' => $report->internal_note,
+            'timeOption' => $report->time_option,
+            'evidenceColokan' => $report->evidence_colokan,
+            'evidenceSpeedtest' => $report->evidence_speedtest,
+            'evidenceMenu' => $report->evidence_menu,
         ];
     }
 

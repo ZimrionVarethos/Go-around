@@ -240,8 +240,9 @@ export function LaporFasilitasForm({ onToast }: LaporFasilitasFormProps = {}) {
     const descriptionStr = detail.trim() || 'Laporan kendala fasilitas kafe dari mahasiswa.';
     const priorityStr = selectedIssues.includes('colokan_rusak') ? 'high' : 'medium';
 
+    let createdTicketCode: string | undefined;
     try {
-      await reportsApi.submit({
+      const res = await reportsApi.submit({
         place_id: selectedPlace.id === 9999 ? null : selectedPlace.id,
         cafe_name: cafeNameStr,
         location: locationStr,
@@ -254,17 +255,24 @@ export function LaporFasilitasForm({ onToast }: LaporFasilitasFormProps = {}) {
         evidence_speedtest: photoSpeedtest,
         evidence_menu: photoMenu,
       });
+      const rec = res?.data as { ticket_code?: string } | undefined;
+      if (rec?.ticket_code) createdTicketCode = rec.ticket_code;
     } catch {
       // Fallback graceful dispatch when DB report endpoint unavailable
     }
 
     dispatchNewPublicTicket({
+      id: createdTicketCode,
       category: categoryStr,
       cafeName: cafeNameStr,
       location: locationStr,
       reportedBy: 'Mahasiswa (Anonim)',
       description: descriptionStr,
       priority: priorityStr,
+      timeOption: time,
+      evidenceColokan: photoColokan,
+      evidenceSpeedtest: photoSpeedtest,
+      evidenceMenu: photoMenu,
     });
 
     setIsSubmitting(false);

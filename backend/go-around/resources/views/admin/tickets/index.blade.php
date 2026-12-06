@@ -99,6 +99,35 @@
                             {{ $ticket->description }}
                         </p>
 
+                        <!-- Uploaded Evidence Photos -->
+                        @if($ticket->evidence_colokan || $ticket->evidence_speedtest || $ticket->evidence_menu)
+                            <div class="pt-1">
+                                <p class="text-[11px] font-bold text-gray-500 uppercase tracking-wider mb-2">
+                                    Bukti Foto Lapangan
+                                </p>
+                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                    @if($ticket->evidence_colokan)
+                                        <a href="{{ $ticket->evidence_colokan }}" target="_blank" rel="noopener noreferrer" class="group block rounded-xl overflow-hidden border border-gray-200 bg-gray-50">
+                                            <img src="{{ $ticket->evidence_colokan }}" alt="Bukti Fisik / Colokan" class="w-full h-28 object-cover group-hover:scale-105 transition-transform">
+                                            <span class="block px-2.5 py-1.5 text-[10px] font-bold text-gray-600 bg-white border-t border-gray-100">Foto Fisik / Colokan</span>
+                                        </a>
+                                    @endif
+                                    @if($ticket->evidence_speedtest)
+                                        <a href="{{ $ticket->evidence_speedtest }}" target="_blank" rel="noopener noreferrer" class="group block rounded-xl overflow-hidden border border-gray-200 bg-gray-50">
+                                            <img src="{{ $ticket->evidence_speedtest }}" alt="Bukti Speedtest Wi-Fi" class="w-full h-28 object-cover group-hover:scale-105 transition-transform">
+                                            <span class="block px-2.5 py-1.5 text-[10px] font-bold text-gray-600 bg-white border-t border-gray-100">Screenshot Speedtest</span>
+                                        </a>
+                                    @endif
+                                    @if($ticket->evidence_menu)
+                                        <a href="{{ $ticket->evidence_menu }}" target="_blank" rel="noopener noreferrer" class="group block rounded-xl overflow-hidden border border-gray-200 bg-gray-50">
+                                            <img src="{{ $ticket->evidence_menu }}" alt="Bukti Menu / Struk" class="w-full h-28 object-cover group-hover:scale-105 transition-transform">
+                                            <span class="block px-2.5 py-1.5 text-[10px] font-bold text-gray-600 bg-white border-t border-gray-100">Foto Menu / Struk</span>
+                                        </a>
+                                    @endif
+                                </div>
+                            </div>
+                        @endif
+
                         <!-- Internal Admin Note if any -->
                         @if($ticket->internal_note)
                             <div class="p-3 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900 flex items-start gap-2">

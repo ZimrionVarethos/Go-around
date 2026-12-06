@@ -747,4 +747,43 @@ export const supabaseApi = {
     if (error) throw error;
     return data;
   },
+
+  // Fetch facility reports / tickets directly from Supabase (for Vercel production admin panel)
+  getAdminReports: async () => {
+    const { data, error } = await supabase
+      .from('facility_reports')
+      .select(
+        'id, ticket_code, cafe_name, location, category, reported_by, description, priority, status, is_unread, internal_note, time_option, evidence_colokan, evidence_speedtest, evidence_menu, created_at',
+      )
+      .order('id', { ascending: false })
+      .limit(100);
+
+    if (error) throw error;
+    return (data as RawRecord[]) || [];
+  },
+
+  // Update ticket status & optional internal note directly in Supabase
+  updateAdminReportStatus: async (
+    ticketCodeOrId: string,
+    status: 'resolved' | 'dismissed' | 'open',
+    internalNote?: string,
+  ) => {
+    const updates: Record<string, unknown> = {
+      status,
+      is_unread: false,
+      updated_at: new Date().toISOString(),
+    };
+    if (internalNote !== undefined) {
+      updates.internal_note = internalNote;
+    }
+
+    const isNumeric = /^\d+$/.test(ticketCodeOrId);
+    const query = supabase.from('facility_reports').update(updates);
+    const { error } = isNumeric
+      ? await query.eq('id', Number(ticketCodeOrId))
+      : await query.eq('ticket_code', ticketCodeOrId);
+
+    if (error) throw error;
+    return { success: true };
+  },
 };

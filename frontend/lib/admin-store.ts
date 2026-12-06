@@ -14,6 +14,60 @@ import {
   adminTicketsApi,
   shouldUseLaravelAdminApi,
 } from './api-admin';
+import { supabaseApi } from './supabase-api';
+
+function formatRelativeTimeId(isoDate?: string | null): string {
+  if (!isoDate) return 'Baru saja';
+  const ts = Date.parse(isoDate);
+  if (Number.isNaN(ts)) return 'Baru saja';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Baru saja';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} menit yang lalu`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} jam yang lalu`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 30) return `${diffDay} hari yang lalu`;
+  return new Date(ts).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function normalizeEvidenceField(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function mapSupabaseReportToTicket(raw: Record<string, unknown>): AdminTicketItem {
+  const rawPriority = String(raw.priority ?? 'medium');
+  const priority: AdminTicketItem['priority'] =
+    rawPriority === 'high' || rawPriority === 'medium' || rawPriority === 'suggestion' || rawPriority === 'low'
+      ? rawPriority
+      : 'medium';
+
+  const rawStatus = String(raw.status ?? 'open');
+  const status: AdminTicketItem['status'] =
+    rawStatus === 'resolved' || rawStatus === 'dismissed' || rawStatus === 'open'
+      ? rawStatus
+      : 'open';
+
+  return {
+    id: String(raw.ticket_code || `TK-${raw.id}`),
+    priority,
+    category: String(raw.category || 'Laporan Fasilitas'),
+    cafeName: String(raw.cafe_name || 'Kafe di Bogor'),
+    location: String(raw.location || 'Kota Bogor'),
+    timeAgo: formatRelativeTimeId(raw.created_at ? String(raw.created_at) : null),
+    reportedBy: String(raw.reported_by || 'Mahasiswa (Anonim)'),
+    description: String(raw.description || ''),
+    status,
+    isUnread: raw.is_unread !== undefined ? Boolean(raw.is_unread) : status === 'open',
+    internalNote: raw.internal_note ? String(raw.internal_note) : undefined,
+    timeOption: raw.time_option ? String(raw.time_option) : undefined,
+    evidenceColokan: normalizeEvidenceField(raw.evidence_colokan),
+    evidenceSpeedtest: normalizeEvidenceField(raw.evidence_speedtest),
+    evidenceMenu: normalizeEvidenceField(raw.evidence_menu),
+  };
+}
 
 export interface AdminTicketItem {
   id: string;
@@ -27,6 +81,10 @@ export interface AdminTicketItem {
   status: 'open' | 'resolved' | 'dismissed';
   isUnread?: boolean;
   internalNote?: string;
+  timeOption?: string;
+  evidenceColokan?: string | null;
+  evidenceSpeedtest?: string | null;
+  evidenceMenu?: string | null;
 }
 
 export interface PlaceItem {
@@ -115,11 +173,30 @@ function getStoredState(): AdminState {
   return memoryState;
 }
 
+function stripLargeDataUrlForStorage(val?: string | null): string | null | undefined {
+  if (!val) return val;
+  // Avoid exceeding browser ~5MB localStorage quota with multi-MB base64 strings;
+  // full images remain live in memoryState and are hydrated from Supabase/Laravel.
+  if (val.startsWith('data:image/') && val.length > 80_000) {
+    return null;
+  }
+  return val;
+}
+
 function saveAndNotify(nextState: AdminState) {
   memoryState = nextState;
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+      const storableState: AdminState = {
+        ...nextState,
+        tickets: nextState.tickets.map((t) => ({
+          ...t,
+          evidenceColokan: stripLargeDataUrlForStorage(t.evidenceColokan),
+          evidenceSpeedtest: stripLargeDataUrlForStorage(t.evidenceSpeedtest),
+          evidenceMenu: stripLargeDataUrlForStorage(t.evidenceMenu),
+        })),
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(storableState));
     } catch (e) {
       console.warn('Failed to save to localStorage', e);
     }
@@ -168,7 +245,6 @@ export async function hydrateAdminStoreFromApi(
   timeRange: string = '30d',
   force: boolean = false,
 ): Promise<'laravel' | 'local'> {
-  if (!shouldUseLaravelAdminApi()) return 'local';
   if (inFlightHydration) return inFlightHydration;
   if (hasAttemptedHydration && !force) {
     return getStoredState().dataSource || 'local';
@@ -176,18 +252,48 @@ export async function hydrateAdminStoreFromApi(
 
   hasAttemptedHydration = true;
   inFlightHydration = (async () => {
-    const [placesResult, ticketsResult, overviewResult] = await Promise.allSettled([
-      adminPlacesApi.getAllStrict(),
-      adminTicketsApi.getAllStrict(),
-      adminAnalyticsApi.getOverviewStrict(timeRange),
-    ]);
+    const useLaravel = shouldUseLaravelAdminApi();
 
-    const anySucceeded =
-      placesResult.status === 'fulfilled' ||
-      ticketsResult.status === 'fulfilled' ||
-      overviewResult.status === 'fulfilled';
+    let placesValue: PlaceItem[] | null = null;
+    let ticketsValue: AdminTicketItem[] | null = null;
+    let overviewValue: { kpi: AdminKpiState; analytics: AdminAnalyticsState } | null = null;
+    let resolvedSource: 'laravel' | 'local' = 'local';
 
-    if (!anySucceeded) {
+    if (useLaravel) {
+      const [placesResult, ticketsResult, overviewResult] = await Promise.allSettled([
+        adminPlacesApi.getAllStrict(),
+        adminTicketsApi.getAllStrict(),
+        adminAnalyticsApi.getOverviewStrict(timeRange),
+      ]);
+
+      if (placesResult.status === 'fulfilled') {
+        placesValue = placesResult.value;
+        resolvedSource = 'laravel';
+      }
+      if (ticketsResult.status === 'fulfilled') {
+        ticketsValue = ticketsResult.value;
+        resolvedSource = 'laravel';
+      }
+      if (overviewResult.status === 'fulfilled') {
+        overviewValue = overviewResult.value.data;
+        resolvedSource = 'laravel';
+      }
+    }
+
+    // Always hydrate real facility_reports (including uploaded evidence photos) from Supabase
+    // when running on Vercel or if Laravel API is unavailable
+    if (!ticketsValue) {
+      try {
+        const supabaseReports = await supabaseApi.getAdminReports();
+        if (supabaseReports.length > 0) {
+          ticketsValue = supabaseReports.map(mapSupabaseReportToTicket);
+        }
+      } catch (err) {
+        console.warn('Failed to hydrate admin tickets from Supabase:', err);
+      }
+    }
+
+    if (!placesValue && !ticketsValue && !overviewValue) {
       return getStoredState().dataSource || 'local';
     }
 
@@ -199,36 +305,31 @@ export async function hydrateAdminStoreFromApi(
         current.places.filter((p) => p.isUnread === false).map((p) => p.id),
       );
 
-      const nextPlaces =
-        placesResult.status === 'fulfilled'
-          ? placesResult.value.map((p) => ({
-              ...p,
-              isUnread: reviewedPlaceIds.has(p.id) ? false : p.isUnread,
-            }))
-          : current.places;
+      const nextPlaces = placesValue
+        ? placesValue.map((p) => ({
+            ...p,
+            isUnread: reviewedPlaceIds.has(p.id) ? false : p.isUnread,
+          }))
+        : current.places;
 
-      const nextTickets =
-        ticketsResult.status === 'fulfilled'
-          ? ticketsResult.value.map((t) => ({
-              ...t,
-              isUnread: readTicketIds.has(t.id) ? false : t.isUnread,
-            }))
-          : current.tickets;
-
-      const nextOverview =
-        overviewResult.status === 'fulfilled' ? overviewResult.value.data : null;
+      const nextTickets = ticketsValue
+        ? ticketsValue.map((t) => ({
+            ...t,
+            isUnread: readTicketIds.has(t.id) ? false : t.isUnread,
+          }))
+        : current.tickets;
 
       return {
         ...current,
         places: nextPlaces,
         tickets: nextTickets,
-        kpi: nextOverview?.kpi || current.kpi || MOCK_KPI,
-        analytics: nextOverview?.analytics || current.analytics || MOCK_ANALYTICS,
-        dataSource: 'laravel',
+        kpi: overviewValue?.kpi || current.kpi || MOCK_KPI,
+        analytics: overviewValue?.analytics || current.analytics || MOCK_ANALYTICS,
+        dataSource: resolvedSource,
       };
     });
 
-    return 'laravel' as const;
+    return resolvedSource;
   })();
 
   try {
@@ -313,6 +414,8 @@ export function useAdminStore() {
       }));
       if (shouldUseLaravelAdminApi()) {
         void adminTicketsApi.resolve(ticketId, internalNote);
+      } else {
+        void supabaseApi.updateAdminReportStatus(ticketId, 'resolved', internalNote).catch(() => {});
       }
     },
 
@@ -325,6 +428,8 @@ export function useAdminStore() {
       }));
       if (shouldUseLaravelAdminApi()) {
         void adminTicketsApi.dismiss(ticketId);
+      } else {
+        void supabaseApi.updateAdminReportStatus(ticketId, 'dismissed').catch(() => {});
       }
     },
 
@@ -342,6 +447,10 @@ export function useAdminStore() {
           status: 'open',
           isUnread: true,
           internalNote: ticket.internalNote,
+          timeOption: ticket.timeOption,
+          evidenceColokan: ticket.evidenceColokan ?? null,
+          evidenceSpeedtest: ticket.evidenceSpeedtest ?? null,
+          evidenceMenu: ticket.evidenceMenu ?? null,
         };
         return { ...current, tickets: [newTicket, ...current.tickets] };
       });
@@ -480,6 +589,10 @@ export function dispatchNewPublicTicket(ticket: Partial<AdminTicketItem>) {
     status: 'open',
     isUnread: true,
     internalNote: ticket.internalNote,
+    timeOption: ticket.timeOption,
+    evidenceColokan: ticket.evidenceColokan ?? null,
+    evidenceSpeedtest: ticket.evidenceSpeedtest ?? null,
+    evidenceMenu: ticket.evidenceMenu ?? null,
   };
   saveAndNotify({ ...current, tickets: [newTicket, ...current.tickets] });
 }

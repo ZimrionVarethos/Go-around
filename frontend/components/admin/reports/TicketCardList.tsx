@@ -5,6 +5,7 @@ import {
   CheckIcon,
   EyeIcon,
   FileTextIcon,
+  ImageIcon,
   MapPinIcon,
   XIcon,
 } from '@phosphor-icons/react';
@@ -51,6 +52,11 @@ export function TicketCardList({
         {tickets.map((t) => {
           const isResolved = t.status === 'resolved';
           const isDismissed = t.status === 'dismissed';
+          const evidenceCount = [
+            t.evidenceColokan,
+            t.evidenceSpeedtest,
+            t.evidenceMenu,
+          ].filter(Boolean).length;
 
           return (
             <div
@@ -135,6 +141,11 @@ export function TicketCardList({
                 </p>
                 <div className="flex items-center gap-2 text-[11px] text-text-500 flex-wrap">
                   <span className="lg:hidden tabular-nums">Dilaporkan {t.timeAgo}</span>
+                  {evidenceCount > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[#005B54] font-semibold bg-[#E8F8F5] border border-teal-200/80 px-1.5 py-0.5 rounded">
+                      <ImageIcon size={12} weight="duotone" /> {evidenceCount} Foto Bukti
+                    </span>
+                  )}
                   {t.internalNote && (
                     <span className="inline-flex items-center gap-1 text-[#005B54] font-semibold bg-teal-50/60 border border-teal-200/70 px-1.5 py-0.5 rounded">
                       <ChatTextIcon size={12} weight="duotone" /> Catatan Tersimpan

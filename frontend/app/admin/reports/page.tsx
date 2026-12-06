@@ -1,10 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckIcon } from '@phosphor-icons/react';
 import { AdminTopbar } from '@/components/layout/AdminTopbar';
 import { useAdminLayout } from '@/components/admin/AdminLayoutContext';
-import { useAdminStore, AdminTicketItem } from '@/lib/admin-store';
+import {
+  useAdminStore,
+  AdminTicketItem,
+  hydrateAdminStoreFromApi,
+} from '@/lib/admin-store';
 import { useToast } from '@/hooks/useToast';
 import { ToastContainer } from '@/components/ui/ToastContainer';
 import {
@@ -40,6 +44,10 @@ export default function AdminReportsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeModalTicket, setActiveModalTicket] = useState<AdminTicketItem | null>(null);
   const [noteInput, setNoteInput] = useState('');
+
+  useEffect(() => {
+    void hydrateAdminStoreFromApi('30d', true);
+  }, []);
 
   // Filtering
   const filteredTickets = tickets.filter((t) => {
