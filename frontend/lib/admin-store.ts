@@ -144,7 +144,43 @@ let memoryState: AdminState = DEFAULT_STATE;
 let isInitialized = false;
 let hasAttemptedHydration = false;
 let inFlightHydration: Promise<'laravel' | 'local'> | null = null;
+const inFlightTicketMutations = new Set<Promise<unknown>>();
 const listeners = new Set<() => void>();
+
+function trackTicketMutation(task: Promise<unknown>): void {
+  inFlightTicketMutations.add(task);
+  void task.finally(() => {
+    inFlightTicketMutations.delete(task);
+  });
+}
+
+async function persistTicketStatus(
+  ticketId: string,
+  status: 'resolved' | 'dismissed',
+  internalNote?: string,
+): Promise<void> {
+  if (shouldUseLaravelAdminApi()) {
+    try {
+      if (status === 'resolved') {
+        await adminTicketsApi.resolveStrict(ticketId, internalNote);
+      } else {
+        await adminTicketsApi.dismissStrict(ticketId);
+      }
+      return;
+    } catch (err) {
+      console.warn(
+        `Laravel ticket ${status} failed, falling back to Supabase direct update:`,
+        err,
+      );
+    }
+  }
+
+  try {
+    await supabaseApi.updateAdminReportStatus(ticketId, status, internalNote);
+  } catch (err) {
+    console.warn(`Supabase ticket ${status} failed:`, err);
+  }
+}
 
 function getStoredState(): AdminState {
   if (typeof window === 'undefined') return DEFAULT_STATE;
@@ -252,6 +288,11 @@ export async function hydrateAdminStoreFromApi(
 
   hasAttemptedHydration = true;
   inFlightHydration = (async () => {
+    // Wait for any pending resolve/dismiss/read mutations to commit before re-fetching
+    if (inFlightTicketMutations.size > 0) {
+      await Promise.allSettled(Array.from(inFlightTicketMutations));
+    }
+
     const useLaravel = shouldUseLaravelAdminApi();
 
     let placesValue: PlaceItem[] | null = null;
@@ -389,6 +430,9 @@ export function useAdminStore() {
           t.id === ticketId ? { ...t, isUnread: false } : t,
         ),
       }));
+      trackTicketMutation(
+        supabaseApi.markAdminReportRead(ticketId).catch(() => {}),
+      );
     },
 
     markAllTicketsAsRead: () => {
@@ -396,6 +440,9 @@ export function useAdminStore() {
         ...current,
         tickets: current.tickets.map((t) => ({ ...t, isUnread: false })),
       }));
+      trackTicketMutation(
+        supabaseApi.markAdminReportRead().catch(() => {}),
+      );
     },
 
     resolveTicket: (ticketId: string, internalNote?: string) => {
@@ -412,11 +459,7 @@ export function useAdminStore() {
             : t,
         ),
       }));
-      if (shouldUseLaravelAdminApi()) {
-        void adminTicketsApi.resolve(ticketId, internalNote);
-      } else {
-        void supabaseApi.updateAdminReportStatus(ticketId, 'resolved', internalNote).catch(() => {});
-      }
+      trackTicketMutation(persistTicketStatus(ticketId, 'resolved', internalNote));
     },
 
     dismissTicket: (ticketId: string) => {
@@ -426,11 +469,7 @@ export function useAdminStore() {
           t.id === ticketId ? { ...t, status: 'dismissed' as const, isUnread: false } : t,
         ),
       }));
-      if (shouldUseLaravelAdminApi()) {
-        void adminTicketsApi.dismiss(ticketId);
-      } else {
-        void supabaseApi.updateAdminReportStatus(ticketId, 'dismissed').catch(() => {});
-      }
+      trackTicketMutation(persistTicketStatus(ticketId, 'dismissed'));
     },
 
     addTicket: (ticket: Partial<AdminTicketItem>) => {

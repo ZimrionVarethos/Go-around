@@ -516,20 +516,37 @@ export const adminTicketsApi = {
   },
 
   /**
+   * Endpoint Laravel target: PATCH /api/v1/admin/tickets/{id}/resolve (throws on failure)
+   */
+  resolveStrict: async (id: string, internalNote?: string): Promise<{ success: boolean }> => {
+    return adminFetch<{ success: boolean }>(
+      `/admin/tickets/${encodeURIComponent(id)}/resolve`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ internal_note: internalNote }),
+      },
+    );
+  },
+
+  /**
    * Endpoint Laravel target: PATCH /api/v1/admin/tickets/{id}/resolve
    */
   resolve: async (id: string, internalNote?: string): Promise<{ success: boolean }> => {
     try {
-      return await adminFetch<{ success: boolean }>(
-        `/admin/tickets/${encodeURIComponent(id)}/resolve`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ internal_note: internalNote }),
-        },
-      );
+      return await adminTicketsApi.resolveStrict(id, internalNote);
     } catch {
       return { success: true };
     }
+  },
+
+  /**
+   * Endpoint Laravel target: PATCH /api/v1/admin/tickets/{id}/dismiss (throws on failure)
+   */
+  dismissStrict: async (id: string): Promise<{ success: boolean }> => {
+    return adminFetch<{ success: boolean }>(
+      `/admin/tickets/${encodeURIComponent(id)}/dismiss`,
+      { method: 'PATCH' },
+    );
   },
 
   /**
@@ -537,10 +554,7 @@ export const adminTicketsApi = {
    */
   dismiss: async (id: string): Promise<{ success: boolean }> => {
     try {
-      return await adminFetch<{ success: boolean }>(
-        `/admin/tickets/${encodeURIComponent(id)}/dismiss`,
-        { method: 'PATCH' },
-      );
+      return await adminTicketsApi.dismissStrict(id);
     } catch {
       return { success: true };
     }

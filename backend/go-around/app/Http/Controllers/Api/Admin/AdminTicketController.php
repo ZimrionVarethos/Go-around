@@ -67,11 +67,34 @@ class AdminTicketController extends Controller
     }
 
     /**
+     * Find a FacilityReport safely on PostgreSQL/SQLite without casting string ticket_code to bigint.
+     */
+    private function findReportByIdentifier(string $id): FacilityReport
+    {
+        if (ctype_digit($id)) {
+            return FacilityReport::where('id', (int) $id)
+                ->orWhere('ticket_code', $id)
+                ->firstOrFail();
+        }
+
+        $report = FacilityReport::where('ticket_code', $id)->first();
+        if ($report) {
+            return $report;
+        }
+
+        if (preg_match('/^TK-(\d+)$/i', $id, $matches)) {
+            return FacilityReport::where('id', (int) $matches[1])->firstOrFail();
+        }
+
+        return FacilityReport::where('ticket_code', $id)->firstOrFail();
+    }
+
+    /**
      * Resolve a ticket with optional internal note
      */
     public function resolve(Request $request, $id): JsonResponse
     {
-        $report = FacilityReport::where('ticket_code', $id)->orWhere('id', $id)->firstOrFail();
+        $report = $this->findReportByIdentifier((string) $id);
         $report->status = 'resolved';
         $report->is_unread = false;
         if ($request->filled('internal_note')) {
@@ -90,7 +113,7 @@ class AdminTicketController extends Controller
      */
     public function dismiss(Request $request, $id): JsonResponse
     {
-        $report = FacilityReport::where('ticket_code', $id)->orWhere('id', $id)->firstOrFail();
+        $report = $this->findReportByIdentifier((string) $id);
         $report->status = 'dismissed';
         $report->is_unread = false;
         $report->save();

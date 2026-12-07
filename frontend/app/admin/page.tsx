@@ -1,8 +1,9 @@
 'use client';
 
+import { useEffect } from 'react';
 import { AdminTopbar } from '@/components/layout/AdminTopbar';
 import { useAdminLayout } from '@/components/admin/AdminLayoutContext';
-import { useAdminStore } from '@/lib/admin-store';
+import { hydrateAdminStoreFromApi, useAdminStore } from '@/lib/admin-store';
 import { useToast } from '@/hooks/useToast';
 import { ToastContainer } from '@/components/ui/ToastContainer';
 import {
@@ -17,6 +18,10 @@ export default function AdminDashboardPage() {
   const { toasts, showToast, dismissToast } = useToast();
 
   const { tickets, places, kpi, resolveTicket, dismissTicket } = useAdminStore();
+
+  useEffect(() => {
+    void hydrateAdminStoreFromApi('30d', true);
+  }, []);
 
   const handleResolveTicket = (ticketId: string, cafeName: string) => {
     resolveTicket(ticketId);

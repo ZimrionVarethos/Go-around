@@ -729,6 +729,7 @@ export const supabaseApi = {
 
   // Insert facility report into Supabase facility_reports table
   createReport: async (payload: Record<string, unknown>) => {
+    const nowIso = new Date().toISOString();
     const ticketCode =
       (payload.ticket_code ? String(payload.ticket_code) : null) ||
       `TK-${Date.now().toString().slice(-6)}`;
@@ -737,6 +738,8 @@ export const supabaseApi = {
       ticket_code: ticketCode,
       status: payload.status ?? 'open',
       is_unread: payload.is_unread ?? true,
+      created_at: payload.created_at ?? nowIso,
+      updated_at: payload.updated_at ?? nowIso,
     };
     const { data, error } = await supabase
       .from('facility_reports')
@@ -778,12 +781,73 @@ export const supabaseApi = {
     }
 
     const isNumeric = /^\d+$/.test(ticketCodeOrId);
-    const query = supabase.from('facility_reports').update(updates);
-    const { error } = isNumeric
-      ? await query.eq('id', Number(ticketCodeOrId))
-      : await query.eq('ticket_code', ticketCodeOrId);
+    const primary = isNumeric
+      ? await supabase
+          .from('facility_reports')
+          .update(updates)
+          .eq('id', Number(ticketCodeOrId))
+          .select('id, ticket_code, status')
+      : await supabase
+          .from('facility_reports')
+          .update(updates)
+          .eq('ticket_code', ticketCodeOrId)
+          .select('id, ticket_code, status');
+
+    if (primary.error) throw primary.error;
+
+    if ((!primary.data || primary.data.length === 0) && /^TK-(\d+)$/i.test(ticketCodeOrId)) {
+      const numericId = Number(ticketCodeOrId.replace(/^TK-/i, ''));
+      const fallback = await supabase
+        .from('facility_reports')
+        .update(updates)
+        .eq('id', numericId)
+        .select('id, ticket_code, status');
+      if (fallback.error) throw fallback.error;
+    }
+
+    return { success: true };
+  },
+
+  // Mark one or all reports as read in Supabase
+  markAdminReportRead: async (ticketCodeOrId?: string) => {
+    const updates = {
+      is_unread: false,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (!ticketCodeOrId) {
+      const { error } = await supabase
+        .from('facility_reports')
+        .update(updates)
+        .eq('is_unread', true);
+      if (error) throw error;
+      return { success: true };
+    }
+
+    const isNumeric = /^\d+$/.test(ticketCodeOrId);
+    const { data, error } = isNumeric
+      ? await supabase
+          .from('facility_reports')
+          .update(updates)
+          .eq('id', Number(ticketCodeOrId))
+          .select('id')
+      : await supabase
+          .from('facility_reports')
+          .update(updates)
+          .eq('ticket_code', ticketCodeOrId)
+          .select('id');
 
     if (error) throw error;
+
+    if ((!data || data.length === 0) && /^TK-(\d+)$/i.test(ticketCodeOrId)) {
+      const numericId = Number(ticketCodeOrId.replace(/^TK-/i, ''));
+      const fallback = await supabase
+        .from('facility_reports')
+        .update(updates)
+        .eq('id', numericId);
+      if (fallback.error) throw fallback.error;
+    }
+
     return { success: true };
   },
 };
