@@ -30,7 +30,64 @@ const CAFES_SOURCE_ID = 'go-around-cafes-source';
 const CLUSTER_CIRCLE_LAYER_ID = 'go-around-clusters';
 const CLUSTER_COUNT_LAYER_ID = 'go-around-cluster-count';
 const UNCLUSTERED_POINT_LAYER_ID = 'go-around-unclustered-point';
-const UNCLUSTERED_LABEL_LAYER_ID = 'go-around-unclustered-label';
+
+const TIER_PIN_ICONS: Record<string, string> = {
+  '#005B54': 'cafe-pin-excellent',
+  '#10B981': 'cafe-pin-good',
+  '#F59E0B': 'cafe-pin-fair',
+  '#EF4444': 'cafe-pin-poor',
+  '#94A3B8': 'cafe-pin-unrated',
+};
+
+function createPinCircleImageData(fillColor: string): {
+  width: number;
+  height: number;
+  data: Uint8Array;
+} | null {
+  if (typeof document === 'undefined') return null;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const center = size / 2;
+  const radius = 24;
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(15, 23, 42, 0.25)';
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetY = 2;
+  ctx.beginPath();
+  ctx.arc(center, center, radius, 0, Math.PI * 2);
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+  ctx.restore();
+
+  ctx.beginPath();
+  ctx.arc(center, center, radius, 0, Math.PI * 2);
+  ctx.lineWidth = 4.5;
+  ctx.strokeStyle = '#ffffff';
+  ctx.stroke();
+
+  const imageData = ctx.getImageData(0, 0, size, size);
+  return {
+    width: size,
+    height: size,
+    data: new Uint8Array(imageData.data.buffer),
+  };
+}
+
+function ensureCafePinImages(map: mapboxgl.Map) {
+  for (const [color, iconId] of Object.entries(TIER_PIN_ICONS)) {
+    if (map.hasImage(iconId)) continue;
+    const imgData = createPinCircleImageData(color);
+    if (imgData) {
+      map.addImage(iconId, imgData, { pixelRatio: 2 });
+    }
+  }
+}
 
 type WebGLCafeCollection = GeoJSON.FeatureCollection<
   GeoJSON.Point,
@@ -42,6 +99,8 @@ type WebGLCafeCollection = GeoJSON.FeatureCollection<
     wifi_speed_mbps: number;
     display_score: string;
     pin_color: string;
+    pin_icon: string;
+    sort_score: number;
   }
 >;
 
@@ -55,9 +114,11 @@ function buildWebGLGeoJson(features: PlaceGeoJsonFeature[]): WebGLCafeCollection
 
     const p = f.properties;
     const scoreNum = p.recommendation_score ?? p.nugas_score ?? 0;
+    const normalizedScore = scoreNum <= 10 ? scoreNum * 10 : Number(scoreNum);
     const displayScore =
       scoreNum > 10 ? (scoreNum / 10).toFixed(1) : Number(scoreNum).toFixed(1);
     const tier = getScoreTier(scoreNum);
+    const pinIcon = TIER_PIN_ICONS[tier.color] ?? 'cafe-pin-excellent';
 
     geoFeatures.push({
       type: 'Feature',
@@ -74,6 +135,8 @@ function buildWebGLGeoJson(features: PlaceGeoJsonFeature[]): WebGLCafeCollection
         wifi_speed_mbps: p.wifi_speed_mbps ?? 0,
         display_score: displayScore,
         pin_color: tier.color,
+        pin_icon: pinIcon,
+        sort_score: Number.isFinite(normalizedScore) ? normalizedScore : 0,
       },
     });
   }
@@ -154,6 +217,8 @@ function add3DBuildingsLayer(map: mapboxgl.Map) {
 }
 
 function ensureCafeClusterLayers(map: mapboxgl.Map, data: WebGLCafeCollection) {
+  ensureCafePinImages(map);
+
   const existingSource = map.getSource(CAFES_SOURCE_ID) as mapboxgl.GeoJSONSource | undefined;
   if (existingSource) {
     existingSource.setData(data);
@@ -165,8 +230,8 @@ function ensureCafeClusterLayers(map: mapboxgl.Map, data: WebGLCafeCollection) {
       type: 'geojson',
       data,
       cluster: true,
-      clusterMaxZoom: 14,
-      clusterRadius: 52,
+      clusterMaxZoom: 16,
+      clusterRadius: 56,
     });
 
     // 1. Cluster Bubbles (GPU rendered)
@@ -201,6 +266,7 @@ function ensureCafeClusterLayers(map: mapboxgl.Map, data: WebGLCafeCollection) {
         'circle-stroke-width': 2.5,
         'circle-stroke-color': '#ffffff',
         'circle-opacity': 0.94,
+        'circle-pitch-alignment': 'viewport',
       },
     });
 
@@ -214,50 +280,65 @@ function ensureCafeClusterLayers(map: mapboxgl.Map, data: WebGLCafeCollection) {
         'text-field': ['get', 'point_count_abbreviated'],
         'text-font': ['DIN Pro Bold', 'Arial Unicode MS Bold'],
         'text-size': 12,
+        'text-anchor': 'center',
+        'text-justify': 'center',
+        'text-pitch-alignment': 'viewport',
         'text-allow-overlap': true,
+        'text-ignore-placement': true,
       },
       paint: {
         'text-color': '#ffffff',
       },
     });
 
-    // 3. Individual Cafe Dots (4-Tier Score Colors)
+    // 3. Unified Individual Cafe Pin + Centered Score Text (single symbol layer)
     map.addLayer({
       id: UNCLUSTERED_POINT_LAYER_ID,
-      type: 'circle',
+      type: 'symbol',
       source: CAFES_SOURCE_ID,
       filter: ['!', ['has', 'point_count']],
-      paint: {
-        'circle-color': ['get', 'pin_color'],
-        'circle-radius': [
+      layout: {
+        'icon-image': ['get', 'pin_icon'],
+        'icon-size': [
           'interpolate',
           ['linear'],
           ['zoom'],
           12,
-          7,
-          14,
-          11,
-          16,
-          14,
+          0.76,
+          14.5,
+          0.9,
+          16.5,
+          1.0,
         ],
-        'circle-stroke-width': 2,
-        'circle-stroke-color': '#ffffff',
-      },
-    });
-
-    // 4. Individual Cafe Score Badge Text (visible when zoomed in)
-    map.addLayer({
-      id: UNCLUSTERED_LABEL_LAYER_ID,
-      type: 'symbol',
-      source: CAFES_SOURCE_ID,
-      filter: ['!', ['has', 'point_count']],
-      minzoom: 14.3,
-      layout: {
+        'icon-anchor': 'center',
+        'icon-pitch-alignment': 'viewport',
+        'icon-rotation-alignment': 'viewport',
+        'icon-padding': 2,
+        'icon-allow-overlap': false,
+        'icon-ignore-placement': false,
+        'icon-optional': false,
         'text-field': ['get', 'display_score'],
         'text-font': ['DIN Pro Bold', 'Arial Unicode MS Bold'],
-        'text-size': 9.5,
+        'text-size': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          12,
+          9,
+          14.5,
+          10.5,
+          16.5,
+          11.5,
+        ],
+        'text-anchor': 'center',
+        'text-justify': 'center',
+        'text-pitch-alignment': 'viewport',
+        'text-rotation-alignment': 'viewport',
+        'text-padding': 0,
         'text-allow-overlap': false,
         'text-ignore-placement': false,
+        'text-optional': false,
+        'symbol-sort-key': ['*', -1, ['get', 'sort_score']],
       },
       paint: {
         'text-color': '#ffffff',
@@ -527,7 +608,7 @@ export default function Mapbox3DView({
         ];
         map.easeTo({
           center: coords,
-          zoom: Math.min((zoom ?? 15) + 0.4, 16.5),
+          zoom: Math.min((zoom ?? 15) + 0.5, 17.2),
           duration: 500,
         });
       });
