@@ -5,8 +5,24 @@ import mapboxgl from 'mapbox-gl';
 import 'mapbox-gl/dist/mapbox-gl.css';
 import type { PlaceGeoJsonFeature } from '@/lib/types';
 import { supabaseApi } from '@/lib/supabase-api';
-import { getScoreTier } from '@/lib/utils';
 import { GoAroundLoader } from '@/components/loading/GoAroundLoader';
+import {
+  buildHoverPopupNode,
+  buildSelectedPinElement,
+  buildUserLocationElements,
+} from './mapbox-pins';
+import {
+  BOGOR_MAPBOX_CENTER,
+  CAFES_SOURCE_ID,
+  CLUSTER_CIRCLE_LAYER_ID,
+  MAPBOX_STREETS_STYLE,
+  UNCLUSTERED_POINT_LAYER_ID,
+  type WebGLCafeCollection,
+  add3DBuildingsLayer,
+  buildWebGLGeoJson,
+  ensureCafeClusterLayers,
+  getRasterStyle,
+} from './mapbox-layers';
 
 export interface Mapbox3DViewProps {
   features: PlaceGeoJsonFeature[];
@@ -22,388 +38,6 @@ export interface Mapbox3DViewProps {
     east: number;
     west: number;
   }) => void;
-}
-
-const BOGOR_LNG_LAT: [number, number] = [106.805, -6.598];
-
-const CAFES_SOURCE_ID = 'go-around-cafes-source';
-const CLUSTER_CIRCLE_LAYER_ID = 'go-around-clusters';
-const CLUSTER_COUNT_LAYER_ID = 'go-around-cluster-count';
-const UNCLUSTERED_POINT_LAYER_ID = 'go-around-unclustered-point';
-const UNCLUSTERED_LABEL_LAYER_ID = 'go-around-unclustered-label';
-
-type WebGLCafeCollection = GeoJSON.FeatureCollection<
-  GeoJSON.Point,
-  {
-    id: number;
-    identifier: string;
-    name: string;
-    subdistrict: string;
-    wifi_speed_mbps: number;
-    display_score: string;
-    pin_color: string;
-  }
->;
-
-function buildWebGLGeoJson(features: PlaceGeoJsonFeature[]): WebGLCafeCollection {
-  const geoFeatures: WebGLCafeCollection['features'] = [];
-
-  for (let i = 0; i < features.length; i++) {
-    const f = features[i];
-    const [lng, lat] = f.geometry.coordinates;
-    if (!Number.isFinite(lng) || !Number.isFinite(lat)) continue;
-
-    const p = f.properties;
-    const scoreNum = p.recommendation_score ?? p.nugas_score ?? 0;
-    const displayScore =
-      scoreNum > 10 ? (scoreNum / 10).toFixed(1) : Number(scoreNum).toFixed(1);
-    const tier = getScoreTier(scoreNum);
-
-    geoFeatures.push({
-      type: 'Feature',
-      id: p.id,
-      geometry: {
-        type: 'Point',
-        coordinates: [lng, lat],
-      },
-      properties: {
-        id: p.id,
-        identifier: p.slug || String(p.id),
-        name: p.name,
-        subdistrict: p.subdistrict || 'Kota Bogor',
-        wifi_speed_mbps: p.wifi_speed_mbps ?? 0,
-        display_score: displayScore,
-        pin_color: tier.color,
-      },
-    });
-  }
-
-  return {
-    type: 'FeatureCollection',
-    features: geoFeatures,
-  };
-}
-
-function add3DBuildingsLayer(map: mapboxgl.Map) {
-  if (!map.getSource('composite')) return;
-  if (map.getLayer('3d-buildings-extrusion')) return;
-
-  const layers = map.getStyle()?.layers;
-  let labelLayerId: string | undefined;
-  if (layers) {
-    for (let i = 0; i < layers.length; i++) {
-      const layer = layers[i];
-      if (
-        layer.type === 'symbol' &&
-        layer.layout &&
-        (layer.layout as Record<string, unknown>)['text-field']
-      ) {
-        labelLayerId = layer.id;
-        break;
-      }
-    }
-  }
-
-  try {
-    map.addLayer(
-      {
-        id: '3d-buildings-extrusion',
-        source: 'composite',
-        'source-layer': 'building',
-        filter: ['==', 'extrude', 'true'],
-        type: 'fill-extrusion',
-        minzoom: 13.5,
-        paint: {
-          'fill-extrusion-color': [
-            'interpolate',
-            ['linear'],
-            ['get', 'height'],
-            0,
-            '#E2E8F0',
-            25,
-            '#CBD5E1',
-            60,
-            '#94A3B8',
-          ],
-          'fill-extrusion-height': [
-            'interpolate',
-            ['linear'],
-            ['zoom'],
-            13.5,
-            0,
-            15,
-            ['get', 'height'],
-          ],
-          'fill-extrusion-base': [
-            'interpolate',
-            ['linear'],
-            ['zoom'],
-            13.5,
-            0,
-            15,
-            ['get', 'min_height'],
-          ],
-          'fill-extrusion-opacity': 0.85,
-        },
-      },
-      labelLayerId,
-    );
-  } catch (err) {
-    console.warn('3D building layer unavailable or already added', err);
-  }
-}
-
-function ensureCafeClusterLayers(map: mapboxgl.Map, data: WebGLCafeCollection) {
-  const existingSource = map.getSource(CAFES_SOURCE_ID) as mapboxgl.GeoJSONSource | undefined;
-  if (existingSource) {
-    existingSource.setData(data);
-    return;
-  }
-
-  try {
-    map.addSource(CAFES_SOURCE_ID, {
-      type: 'geojson',
-      data,
-      cluster: true,
-      clusterMaxZoom: 14,
-      clusterRadius: 52,
-    });
-
-    // 1. Cluster Bubbles (GPU rendered)
-    map.addLayer({
-      id: CLUSTER_CIRCLE_LAYER_ID,
-      type: 'circle',
-      source: CAFES_SOURCE_ID,
-      filter: ['has', 'point_count'],
-      paint: {
-        'circle-color': [
-          'step',
-          ['get', 'point_count'],
-          '#0D9488',
-          20,
-          '#005B54',
-          80,
-          '#00423D',
-          250,
-          '#002E2B',
-        ],
-        'circle-radius': [
-          'step',
-          ['get', 'point_count'],
-          17,
-          20,
-          22,
-          80,
-          26,
-          250,
-          31,
-        ],
-        'circle-stroke-width': 2.5,
-        'circle-stroke-color': '#ffffff',
-        'circle-opacity': 0.94,
-      },
-    });
-
-    // 2. Cluster Count Label
-    map.addLayer({
-      id: CLUSTER_COUNT_LAYER_ID,
-      type: 'symbol',
-      source: CAFES_SOURCE_ID,
-      filter: ['has', 'point_count'],
-      layout: {
-        'text-field': ['get', 'point_count_abbreviated'],
-        'text-font': ['DIN Pro Bold', 'Arial Unicode MS Bold'],
-        'text-size': 12,
-        'text-allow-overlap': true,
-      },
-      paint: {
-        'text-color': '#ffffff',
-      },
-    });
-
-    // 3. Individual Cafe Dots (4-Tier Score Colors)
-    map.addLayer({
-      id: UNCLUSTERED_POINT_LAYER_ID,
-      type: 'circle',
-      source: CAFES_SOURCE_ID,
-      filter: ['!', ['has', 'point_count']],
-      paint: {
-        'circle-color': ['get', 'pin_color'],
-        'circle-radius': [
-          'interpolate',
-          ['linear'],
-          ['zoom'],
-          12,
-          7,
-          14,
-          11,
-          16,
-          14,
-        ],
-        'circle-stroke-width': 2,
-        'circle-stroke-color': '#ffffff',
-      },
-    });
-
-    // 4. Individual Cafe Score Badge Text (visible when zoomed in)
-    map.addLayer({
-      id: UNCLUSTERED_LABEL_LAYER_ID,
-      type: 'symbol',
-      source: CAFES_SOURCE_ID,
-      filter: ['!', ['has', 'point_count']],
-      minzoom: 14.3,
-      layout: {
-        'text-field': ['get', 'display_score'],
-        'text-font': ['DIN Pro Bold', 'Arial Unicode MS Bold'],
-        'text-size': 9.5,
-        'text-allow-overlap': false,
-        'text-ignore-placement': false,
-      },
-      paint: {
-        'text-color': '#ffffff',
-      },
-    });
-  } catch (err) {
-    console.warn('Failed adding WebGL cafe cluster layers:', err);
-  }
-}
-
-function buildHoverPopupNode(props: {
-  name: string;
-  subdistrict: string;
-  wifi_speed_mbps: number;
-  display_score: string;
-}): HTMLDivElement {
-  const popupNode = document.createElement('div');
-  popupNode.style.padding = '8px 10px';
-  popupNode.style.maxWidth = '210px';
-  popupNode.style.fontFamily = 'var(--font-sans), system-ui, sans-serif';
-
-  const titleEl = document.createElement('h4');
-  titleEl.textContent = props.name;
-  titleEl.style.fontWeight = '700';
-  titleEl.style.fontSize = '13px';
-  titleEl.style.color = '#111827';
-  titleEl.style.margin = '0 0 3px 0';
-
-  const subEl = document.createElement('p');
-  subEl.textContent = props.subdistrict || 'Kota Bogor';
-  subEl.style.fontSize = '11px';
-  subEl.style.color = '#6B7280';
-  subEl.style.margin = '0 0 6px 0';
-
-  const metaRow = document.createElement('div');
-  metaRow.style.display = 'flex';
-  metaRow.style.justifyContent = 'space-between';
-  metaRow.style.gap = '10px';
-  metaRow.style.fontSize = '11px';
-  metaRow.style.fontWeight = '700';
-  metaRow.style.color = '#005B54';
-  metaRow.style.borderTop = '1px solid #E5E7EB';
-  metaRow.style.paddingTop = '6px';
-
-  const wifiEl = document.createElement('span');
-  wifiEl.textContent = props.wifi_speed_mbps ? `WiFi ${props.wifi_speed_mbps} Mbps` : 'WiFi N/A';
-  const scoreEl = document.createElement('span');
-  scoreEl.textContent = `Skor: ${props.display_score}`;
-
-  metaRow.appendChild(wifiEl);
-  metaRow.appendChild(scoreEl);
-  popupNode.appendChild(titleEl);
-  popupNode.appendChild(subEl);
-  popupNode.appendChild(metaRow);
-  return popupNode;
-}
-
-function buildSelectedPinElement(displayScore: string): HTMLDivElement {
-  const el = document.createElement('div');
-  el.className = 'custom-mapbox-pin';
-  el.style.cursor = 'pointer';
-  el.style.zIndex = '50';
-
-  const wrapper = document.createElement('div');
-  wrapper.style.display = 'flex';
-  wrapper.style.flexDirection = 'column';
-  wrapper.style.alignItems = 'center';
-  wrapper.style.transform = 'scale(1.16)';
-  wrapper.style.transition = 'transform 0.15s ease';
-  wrapper.style.filter = 'drop-shadow(0 4px 10px rgba(0, 91, 84, 0.45))';
-
-  const pill = document.createElement('div');
-  pill.style.background = '#005B54';
-  pill.style.color = '#ffffff';
-  pill.style.fontFamily = 'var(--font-sans), system-ui, sans-serif';
-  pill.style.fontSize = '11px';
-  pill.style.fontWeight = '800';
-  pill.style.padding = '4px 10px';
-  pill.style.borderRadius = '9999px';
-  pill.style.border = '2px solid #ffffff';
-  pill.style.whiteSpace = 'nowrap';
-  pill.style.boxShadow = '0 0 0 3px rgba(16, 185, 129, 0.45)';
-  pill.textContent = displayScore;
-
-  const arrow = document.createElement('div');
-  arrow.style.width = '0';
-  arrow.style.height = '0';
-  arrow.style.borderLeft = '5px solid transparent';
-  arrow.style.borderRight = '5px solid transparent';
-  arrow.style.borderTop = '6px solid #005B54';
-  arrow.style.marginTop = '-1px';
-
-  wrapper.appendChild(pill);
-  wrapper.appendChild(arrow);
-  el.appendChild(wrapper);
-  return el;
-}
-
-function getRasterStyle(tileLayer: 'osm' | 'satellite'): mapboxgl.StyleSpecification {
-  if (tileLayer === 'satellite') {
-    return {
-      version: 8,
-      glyphs: 'mapbox://fonts/mapbox/{fontstack}/{range}.pbf',
-      sources: {
-        'satellite-tiles': {
-          type: 'raster',
-          tiles: [
-            'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-          ],
-          tileSize: 256,
-          attribution: '&copy; Esri, Maxar, Earthstar Geographics',
-        },
-      },
-      layers: [
-        {
-          id: 'satellite-layer',
-          type: 'raster',
-          source: 'satellite-tiles',
-          minzoom: 0,
-          maxzoom: 19,
-        },
-      ],
-    };
-  }
-
-  return {
-    version: 8,
-    glyphs: 'mapbox://fonts/mapbox/{fontstack}/{range}.pbf',
-    sources: {
-      'osm-tiles': {
-        type: 'raster',
-        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-        tileSize: 256,
-        attribution: '&copy; OpenStreetMap contributors',
-      },
-    },
-    layers: [
-      {
-        id: 'osm-layer',
-        type: 'raster',
-        source: 'osm-tiles',
-        minzoom: 0,
-        maxzoom: 19,
-      },
-    ],
-  };
 }
 
 export default function Mapbox3DView({
@@ -476,14 +110,14 @@ export default function Mapbox3DView({
 
     const initialStyle: string | mapboxgl.StyleSpecification =
       tileLayerRef.current === 'mapbox'
-        ? 'mapbox://styles/mapbox/streets-v12'
+        ? MAPBOX_STREETS_STYLE
         : getRasterStyle(tileLayerRef.current);
 
     const usePitch = is3DRef.current && tileLayerRef.current === 'mapbox';
     const map = new mapboxgl.Map({
       container: mapContainerRef.current,
       style: initialStyle,
-      center: BOGOR_LNG_LAT,
+      center: BOGOR_MAPBOX_CENTER,
       zoom: 14.3,
       pitch: usePitch ? 52 : 0,
       bearing: usePitch ? -15 : 0,
@@ -610,7 +244,7 @@ export default function Mapbox3DView({
 
     if (tileLayer === 'mapbox') {
       styleReadyRef.current = false;
-      map.setStyle('mapbox://styles/mapbox/streets-v12');
+      map.setStyle(MAPBOX_STREETS_STYLE);
       if (is3DRef.current) {
         map.easeTo({ pitch: 52, bearing: -15, duration: 800 });
       }
@@ -712,18 +346,9 @@ export default function Mapbox3DView({
 
     if (userLocation) {
       const [lat, lng] = userLocation;
-      const el = document.createElement('div');
-      el.className =
-        'w-5 h-5 rounded-full bg-sky-600 border-2 border-white shadow-lg ring-4 ring-sky-400/40 animate-pulse';
+      const { markerEl, popupEl } = buildUserLocationElements();
 
-      const popupEl = document.createElement('div');
-      popupEl.style.fontFamily = 'var(--font-sans), system-ui, sans-serif';
-      popupEl.style.fontSize = '12px';
-      popupEl.style.fontWeight = '700';
-      popupEl.style.color = '#0369a1';
-      popupEl.textContent = 'Lokasi Anda Saat Ini';
-
-      const marker = new mapboxgl.Marker({ element: el })
+      const marker = new mapboxgl.Marker({ element: markerEl })
         .setLngLat([lng, lat])
         .setPopup(new mapboxgl.Popup({ offset: 12, closeButton: false }).setDOMContent(popupEl))
         .addTo(map);

@@ -13,13 +13,23 @@ import type { PlaceFilters, PlaceGeoJsonFeature } from '@/lib/types';
 import {
   DEFAULT_RECOMMENDATION_REQUEST,
   type RecommendationRequest,
-  type RecommendationSort,
 } from '@/lib/recommendations';
-import { recommendationToGeoJsonFeature } from '@/lib/recommendations/mock-data';
 import { cn } from '@/lib/cn';
 import { useSearchContext } from '@/components/search/SearchProvider';
 import { GoAroundLoader } from '@/components/loading/GoAroundLoader';
 import { trackPublicSpatialQuery } from '@/lib/admin-store';
+import { BOGOR_MAPBOX_CENTER } from './mapbox-layers';
+import {
+  BOGOR_CENTER,
+  SORT_TAB_LABELS,
+  downloadPlacesGeoJson,
+  findSelectedPlace,
+  fitMapToPlaces,
+  mergeMapFeatures,
+  recommendationSortToTab,
+  sortTabToRecommendationSort,
+  type MapSortTab,
+} from './map-utils';
 import type mapboxgl from 'mapbox-gl';
 
 // Dynamic import for Mapbox 3D View (client-only, SSR false)
@@ -28,16 +38,11 @@ const Mapbox3DView = dynamic(() => import('./Mapbox3DView'), {
   loading: () => <GoAroundLoader mode="map" label="Memuat peta 3D Bogor…" />,
 });
 
-// Centered on Baranangsiang / IPB University district ([lat, lng] for spatial calc)
-const BOGOR_CENTER: [number, number] = [-6.601, 106.806];
-// [lng, lat] for Mapbox GL JS camera
-const BOGOR_MAPBOX_CENTER: [number, number] = [106.805, -6.598];
-
 export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean }) {
   const { searchIntent, openCriteriaTrigger } = useSearchContext();
   // Default: clean map without auto-opened drawer, collapsed left panel pill
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
-  const [sortTab, setSortTab] = useState<'score' | 'nearby' | 'budget'>('score');
+  const [sortTab, setSortTab] = useState<MapSortTab>('score');
   const [isCollapsed, setIsCollapsed] = useState(true);
   const [panelView, setPanelView] = useState<'results' | 'criteria'>('results');
   const [showLegend, setShowLegend] = useState(false);
@@ -152,22 +157,14 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
     });
   };
 
-  const handleSortChange = (newTab: 'score' | 'nearby' | 'budget') => {
+  const handleSortChange = (newTab: MapSortTab) => {
     setSortTab(newTab);
-    const sortBy: RecommendationSort =
-      newTab === 'nearby'
-        ? 'distance'
-        : newTab === 'budget'
-        ? 'price'
-        : 'match';
-    setSubmittedRequest((current) => ({ ...current, sort_by: sortBy }));
+    setSubmittedRequest((current) => ({
+      ...current,
+      sort_by: sortTabToRecommendationSort(newTab),
+    }));
     setSelectedSlug(null);
-    const labels = {
-      score: 'Kecocokan tertinggi',
-      nearby: 'Jarak terdekat',
-      budget: 'Paling hemat',
-    };
-    showToast(`Urutan: ${labels[newTab]}`, 'info', 2000);
+    showToast(`Urutan: ${SORT_TAB_LABELS[newTab]}`, 'info', 2000);
   };
 
   const [filters, setFilters] = useState<PlaceFilters>({
@@ -193,20 +190,10 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
   const { data: bboxResponse } = useBboxPlaces(filters);
 
   // Recommendation markers take precedence over matching dataset markers.
-  const mapFeatures = useMemo<PlaceGeoJsonFeature[]>(() => {
-    const apiMapFeatures = bboxResponse?.features ?? [];
-    // Only merge top 200 recommendation scores so we don't duplicate 2,900 GeoJSON objects on every sort change
-    const topRecs = places.slice(0, 200);
-    const recommendationFeatures = topRecs.map(recommendationToGeoJsonFeature);
-    const recommendationSlugs = new Set(
-      recommendationFeatures.map((feature) => feature.properties.slug),
-    );
-    const additionalViewportFeatures = apiMapFeatures.filter(
-      (feature) => !recommendationSlugs.has(feature.properties.slug),
-    );
-
-    return [...recommendationFeatures, ...additionalViewportFeatures];
-  }, [bboxResponse?.features, places]);
+  const mapFeatures = useMemo<PlaceGeoJsonFeature[]>(
+    () => mergeMapFeatures(bboxResponse?.features ?? [], places, 200),
+    [bboxResponse?.features, places],
+  );
 
   useEffect(() => {
     if (!mapInstance || places.length === 0) return;
@@ -219,46 +206,7 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
       return;
     }
 
-    const topSample = places.slice(0, 20);
-    const validCoords = topSample.filter(
-      (p) => Number.isFinite(p.longitude) && Number.isFinite(p.latitude),
-    );
-    if (validCoords.length === 0) return;
-
-    if (validCoords.length === 1) {
-      const only = validCoords[0];
-      mapInstance.flyTo({
-        center: [only.longitude, only.latitude],
-        zoom: 15.5,
-        pitch: is3D && tileLayer === 'mapbox' ? 52 : 0,
-        duration: 800,
-      });
-      return;
-    }
-
-    let minLng = Number.POSITIVE_INFINITY;
-    let maxLng = Number.NEGATIVE_INFINITY;
-    let minLat = Number.POSITIVE_INFINITY;
-    let maxLat = Number.NEGATIVE_INFINITY;
-
-    for (const p of validCoords) {
-      if (p.longitude < minLng) minLng = p.longitude;
-      if (p.longitude > maxLng) maxLng = p.longitude;
-      if (p.latitude < minLat) minLat = p.latitude;
-      if (p.latitude > maxLat) maxLat = p.latitude;
-    }
-
-    mapInstance.fitBounds(
-      [
-        [minLng, minLat],
-        [maxLng, maxLat],
-      ],
-      {
-        padding: { top: 110, bottom: 70, left: 60, right: 60 },
-        maxZoom: 15,
-        duration: 800,
-      },
-    );
+    fitMapToPlaces(mapInstance, places, { is3D, tileLayer });
   }, [mapInstance, places, is3D, tileLayer]);
 
   // Zoom In
@@ -352,41 +300,18 @@ export function MapPage({ locationEnabled = true }: { locationEnabled?: boolean 
         ? { latitude: userLocation[0], longitude: userLocation[1] }
         : request.location,
     });
-    setSortTab(
-      request.sort_by === 'distance'
-        ? 'nearby'
-        : request.sort_by === 'price'
-        ? 'budget'
-        : 'score',
-    );
+    setSortTab(recommendationSortToTab(request.sort_by));
     setSelectedSlug(null);
   };
 
   const handleDownloadGeoJson = () => {
-    const geoJsonData = {
-      type: 'FeatureCollection',
-      features: mapFeatures,
-    };
-    const blob = new Blob([JSON.stringify(geoJsonData, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'go-around-bogor-places.geojson';
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadPlacesGeoJson(mapFeatures);
   };
 
-  const selectedInitialPlace = useMemo(() => {
-    if (!selectedSlug) return undefined;
-    const fromRecs = places.find(
-      (p) => p.slug === selectedSlug || String(p.id) === selectedSlug,
-    );
-    if (fromRecs) return fromRecs;
-    const fromMap = mapFeatures.find(
-      (f) => f.properties.slug === selectedSlug || String(f.properties.id) === selectedSlug,
-    );
-    return fromMap?.properties;
-  }, [mapFeatures, places, selectedSlug]);
+  const selectedInitialPlace = useMemo(
+    () => findSelectedPlace(selectedSlug, places, mapFeatures),
+    [mapFeatures, places, selectedSlug],
+  );
 
   return (
     <>
